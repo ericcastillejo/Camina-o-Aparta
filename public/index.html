@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Camina o Aparta — Curseta Multijugador</title>
+  <link rel="stylesheet" href="/css/styles.css?v=13" />
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="floating-shapes" aria-hidden="true">
+    <span class="f-shape f-circle s1"></span>
+    <span class="f-shape f-triangle s2"></span>
+    <span class="f-shape f-square s3"></span>
+    <span class="f-shape f-circle s4"></span>
+    <span class="f-shape f-triangle s5"></span>
+    <span class="f-shape f-square s6"></span>
+  </div>
+
+  <header class="top-header">
+    <div class="brand">
+      <div class="brand-shapes" aria-hidden="true">
+        <span class="shape-circle"></span>
+        <span class="shape-triangle"></span>
+        <span class="shape-square"></span>
+      </div>
+      <div>
+        <h1 class="brand-title">Camina o Aparta</h1>
+        <p class="brand-subtitle">Llum Verda, Llum Vermella · Multijugador en temps real</p>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <button id="btn-tutorial" class="btn btn-outline" type="button">
+        <span>📘</span> Tutorial
+      </button>
+      <button id="btn-sound-global" class="btn btn-icon" type="button" aria-label="Activar o silenciar so" title="Activar o silenciar so">
+        🔊
+      </button>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- PANTALLA PRINCIPAL -->
+    <section id="screen-home" class="screen active">
+      <div class="hero-banner">
+        <div class="hero-visual-row">
+          <!-- Il·lustració animada esquerra: Semàfor & Ull vigilant -->
+          <div class="hero-art hero-art-left" aria-hidden="true">
+            <svg viewBox="0 0 88 64" class="hero-svg">
+              <defs>
+                <radialGradient id="guardGlow" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#ef4444" stop-opacity="0.45" />
+                  <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
+                </radialGradient>
+              </defs>
+              <circle cx="44" cy="32" r="28" fill="url(#guardGlow)" class="svg-pulse-glow" />
+              <rect x="8" y="8" width="22" height="48" rx="9" fill="#0f172a" stroke="#475569" stroke-width="2" />
+              <circle cx="19" cy="21" r="6" class="svg-light-red" />
+              <circle cx="19" cy="41" r="6" class="svg-light-green" />
+              <path d="M36 32 Q58 14 80 32 Q58 50 36 32 Z" fill="rgba(255,255,255,0.08)" stroke="#f8fafc" stroke-width="2.2" />
+              <circle cx="58" cy="32" r="7.5" class="svg-eye-iris" />
+              <circle cx="58" cy="32" r="3.2" fill="#09090b" />
+            </svg>
+          </div>
+
+          <div class="hero-center-copy">
+            <div class="hero-top-line">
+              <span class="hero-badge"><span class="live-dot"></span> CURSA D'ELIMINACIÓ EN DIRECTE</span>
+              <h2>Creua la meta abans que ningú. <span class="highlight-red">Si et mous en vermell, tornes a començar.</span></h2>
+            </div>
+            <p class="hero-lead">
+              Personalitza el teu corredor, tria entre 8 escenaris temàtics i 3 dificultats, i demostra qui té sang freda.
+            </p>
+          </div>
+
+          <!-- Il·lustració animada dreta: Corredors i porta geomètrica -->
+          <div class="hero-art hero-art-right" aria-hidden="true">
+            <svg viewBox="0 0 88 64" class="hero-svg">
+              <line x1="12" y1="54" x2="78" y2="54" stroke="#34d399" stroke-width="2.5" stroke-dasharray="5 3" />
+              <polygon points="66,10 78,30 54,30" fill="none" stroke="#ec4899" stroke-width="2.2" class="svg-float-gate" />
+              <g class="svg-runner-1">
+                <circle cx="26" cy="25" r="5" fill="#10b981" />
+                <rect x="21" y="31" width="10" height="14" rx="4" fill="#14b8a6" />
+                <line x1="23" y1="45" x2="19" y2="53" stroke="#f8fafc" stroke-width="2.4" stroke-linecap="round" />
+                <line x1="29" y1="45" x2="33" y2="53" stroke="#f8fafc" stroke-width="2.4" stroke-linecap="round" />
+              </g>
+              <g class="svg-runner-2">
+                <circle cx="46" cy="28" r="4.5" fill="#ec4899" />
+                <rect x="41.5" y="33.5" width="9" height="12" rx="3.5" fill="#f43f5e" />
+                <line x1="44" y1="45.5" x2="41" y2="53" stroke="#f8fafc" stroke-width="2.2" stroke-linecap="round" />
+                <line x1="48" y1="45.5" x2="52" y2="53" stroke="#f8fafc" stroke-width="2.2" stroke-linecap="round" />
+              </g>
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="home-grid">
+        <!-- PERSONALITZACIÓ DEL PERSONATGE -->
+        <article class="card customizer-card">
+          <div class="card-header">
+            <h3>El teu corredor</h3>
+            <button id="btn-random-char" class="btn btn-sm btn-ghost" type="button">🎲 Aleatori</button>
+          </div>
+
+          <div class="customizer-body">
+            <div class="preview-stage">
+              <canvas id="preview-canvas" width="160" height="172"></canvas>
+              <div class="preview-dorsal-pill">Dorsal #<span id="preview-dorsal-label">007</span></div>
+            </div>
+
+            <div class="customizer-fields">
+              <div class="field-row two-col">
+                <label class="field">
+                  <span>Sobrenom</span>
+                  <input id="input-nickname" type="text" maxlength="16" placeholder="El teu nom..." autocomplete="off" />
+                </label>
+                <label class="field">
+                  <span>Dorsal (3 xifres)</span>
+                  <div class="dorsal-input-wrap">
+                    <input id="input-dorsal" type="text" inputmode="numeric" maxlength="3" value="007" />
+                    <button id="btn-random-dorsal" class="btn btn-sm btn-ghost" type="button" title="Dorsal aleatori">🎲</button>
+                  </div>
+                </label>
+              </div>
+
+              <div class="field">
+                <span>Color del xandall</span>
+                <div id="swatches-suit" class="swatch-list"></div>
+              </div>
+
+              <div class="field-row two-col">
+                <label class="field">
+                  <span>Estil de cabell</span>
+                  <select id="select-hair-style"></select>
+                </label>
+                <label class="field">
+                  <span>Accessori</span>
+                  <select id="select-accessory"></select>
+                </label>
+              </div>
+
+              <div class="field-row two-col">
+                <div class="field">
+                  <span>Color de cabell</span>
+                  <div id="swatches-hair" class="swatch-list compact"></div>
+                </div>
+                <div class="field">
+                  <span>To de pell</span>
+                  <div id="swatches-skin" class="swatch-list compact"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <!-- ACCÉS A SALA -->
+        <article class="card join-card">
+          <div class="card-header">
+            <h3>Entra a la cursa</h3>
+            <span class="pill-free">Sense registre</span>
+          </div>
+
+          <div class="action-blocks">
+            <div class="action-box create-box">
+              <h4>Crear una nova sala</h4>
+              <p>Seràs el <strong>master</strong>: podràs escollir el mapa temàtic i donar el tret de sortida.</p>
+              <button id="btn-create-room" class="btn btn-primary btn-lg btn-block" type="button">
+                🚀 Crear partida
+              </button>
+            </div>
+
+            <div class="divider-or"><span>o bé</span></div>
+
+            <div class="action-box">
+              <h4>Unir-se amb codi de sala</h4>
+              <p>Introdueix el codi de 5 caràcters que t'hagi passat el master.</p>
+              <div class="join-input-group">
+                <input id="input-room-code" type="text" maxlength="8" placeholder="EX: K7M9P" autocomplete="off" />
+                <button id="btn-join-room" class="btn btn-secondary btn-lg" type="button">Unir-se</button>
+              </div>
+            </div>
+
+            <div id="home-error" class="alert-error hidden" role="alert"></div>
+          </div>
+        </article>
+      </div>
+
+      <!-- GALERIA DE MAPES -->
+      <section class="maps-showcase">
+        <div class="showcase-head">
+          <h3>8 Escenaris Temàtics i Vigilants</h3>
+          <span>El master escull el camp de batalla a la sala d'espera</span>
+        </div>
+        <div id="home-maps-strip" class="maps-strip"></div>
+      </section>
+    </section>
+
+    <!-- SALA D'ESPERA (LOBBY) -->
+    <section id="screen-lobby" class="screen">
+      <div class="lobby-topbar card">
+        <div class="room-code-display">
+          <span class="label">Codi de la sala</span>
+          <div class="code-box">
+            <strong id="lobby-room-code">-----</strong>
+            <button id="btn-copy-code" class="btn btn-sm btn-outline" type="button">📋 Copiar</button>
+          </div>
+        </div>
+        <div class="lobby-status-info">
+          <span id="lobby-player-count" class="badge-count">1 jugador</span>
+          <button id="btn-leave-lobby" class="btn btn-sm btn-ghost" type="button">Sortir</button>
+        </div>
+      </div>
+
+      <div class="lobby-grid">
+        <article class="card lobby-players-card">
+          <div class="card-header">
+            <h3>Jugadors a la línia de sortida</h3>
+          </div>
+          <div id="lobby-players-list" class="players-grid"></div>
+
+          <div class="bots-toggle-box">
+            <div class="bots-toggle-head">
+              <span>Bots a la partida</span>
+              <small id="lobby-bots-hint">Només jugaran les persones connectades</small>
+            </div>
+            <div id="lobby-bots-group" class="bots-toggle-group" role="group" aria-label="Completar amb bots">
+              <button id="btn-bots-on" class="bots-toggle-btn" type="button">🤖 Completar amb bots</button>
+              <button id="btn-bots-off" class="bots-toggle-btn active" type="button">👤 No completar</button>
+            </div>
+            <div id="lobby-bots-list" class="lobby-bots-list hidden"></div>
+          </div>
+        </article>
+
+        <article class="card lobby-maps-card">
+          <div class="card-header">
+            <h3>Nivell de dificultat</h3>
+            <span id="lobby-diff-desc" class="diff-desc-hint">Ritme equilibrat</span>
+          </div>
+          <div id="lobby-difficulty-group" class="difficulty-selector"></div>
+
+          <div class="card-header" style="margin-top: 12px;">
+            <h3>Selector de mapa temàtic</h3>
+            <span id="lobby-map-role-hint" class="role-hint">Escull el mapa</span>
+          </div>
+          <div id="lobby-maps-grid" class="lobby-maps-grid"></div>
+          <div class="lobby-start-bar">
+            <button id="btn-start-match" class="btn btn-primary btn-lg btn-block" type="button">
+              🏁 Començar partida
+            </button>
+            <p id="lobby-waiting-hint" class="waiting-hint hidden">
+              Esperant que el <strong>master</strong> premi «Començar partida»...
+            </p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ARENA DE JOC -->
+    <section id="screen-game" class="screen">
+      <div id="status-banner" class="status-banner light-green" role="status" aria-live="assertive">
+        <div class="status-eye-wrap" aria-hidden="true">
+          <svg id="eye-svg" viewBox="0 0 64 40" class="eye-svg">
+            <path class="eye-outline" d="M4 20 Q32 2 60 20 Q32 38 4 20 Z" />
+            <circle class="eye-iris" cx="32" cy="20" r="9" />
+            <circle class="eye-pupil" cx="32" cy="20" r="4" />
+            <path class="eye-lid" d="M6 20 Q32 30 58 20" />
+          </svg>
+        </div>
+
+        <div class="status-text-block">
+          <div id="status-command" class="status-command">CORRE!</div>
+          <div id="status-subtext" class="status-subtext">El vigilant no mira...</div>
+        </div>
+
+        <div class="hud-stats">
+          <div class="hud-stat hud-stat-diff">
+            <span>Dificultat</span>
+            <strong id="hud-difficulty">Mitjà</strong>
+          </div>
+          <div class="hud-stat">
+            <span>Progrés</span>
+            <strong id="hud-progress">0%</strong>
+          </div>
+          <div class="hud-stat">
+            <span>Faltes</span>
+            <strong id="hud-faults">0</strong>
+          </div>
+          <div class="hud-stat">
+            <span>Temps restant</span>
+            <strong id="hud-timer">02:30</strong>
+          </div>
+          <button id="btn-toggle-dpad" class="btn btn-sm btn-outline" type="button" title="Mostrar o amagar controls tàctils">
+            🎮
+          </button>
+          <button id="btn-leave-game" class="btn btn-sm btn-exit-game" type="button" title="Sortir de la partida">
+            🚪 Sortir
+          </button>
+        </div>
+      </div>
+
+      <div class="game-stage">
+        <div class="arena-wrapper">
+          <canvas id="game-canvas"></canvas>
+
+          <div id="countdown-overlay" class="countdown-overlay hidden">
+            <div class="countdown-card">
+              <span id="countdown-map-name">Mapa</span>
+              <strong id="countdown-number">3</strong>
+              <small>Prepara't a la línia de sortida!</small>
+            </div>
+          </div>
+
+          <div id="warning-banner" class="warning-banner hidden" role="alert">
+            <div class="warning-banner-text">⚠️ LLUM VERMELLA A PUNT — ATURA'T!</div>
+            <div class="warning-bar-track">
+              <div id="warning-bar-fill" class="warning-bar-fill"></div>
+            </div>
+          </div>
+
+          <div id="spectator-bar" class="spectator-bar hidden" aria-live="polite">
+            <span class="spec-badge">👁️ ESPECTADOR</span>
+            <button id="btn-spec-prev" class="btn btn-ghost btn-xs" type="button" title="Jugador anterior (← / A)">◀</button>
+            <strong id="spectator-target-name">---</strong>
+            <button id="btn-spec-next" class="btn btn-ghost btn-xs" type="button" title="Següent jugador (→ / D)">▶</button>
+            <button id="btn-spec-me" class="btn btn-secondary btn-xs" type="button" title="Tornar a la teva càmera a la meta">Meta</button>
+          </div>
+
+          <div id="game-toast" class="game-toast hidden"></div>
+        </div>
+
+        <aside id="game-side-panel" class="game-side-panel">
+          <div class="dock-card dock-guardian-card">
+            <div class="dock-card-head">
+              <span id="dock-map-name">Mapa</span>
+              <span id="dock-guardian-state" class="dock-state-pill state-green">NO MIRA</span>
+            </div>
+            <canvas id="guardian-cam-canvas" width="212" height="128"></canvas>
+            <div id="dock-guardian-name" class="dock-guardian-name">Vigilant</div>
+          </div>
+
+          <div class="dock-card dock-race-card">
+            <div class="dock-card-head">
+              <span>Classificació en directe</span>
+            </div>
+            <div id="dock-race-list" class="dock-race-list"></div>
+          </div>
+
+          <div id="dock-controls-card" class="dock-card dock-controls-card">
+            <div class="dock-card-head">
+              <span>Controls</span>
+              <span class="kbd-hint">WASD / Fletxes</span>
+            </div>
+            <!-- CONTROLS DIRECCIONALS INTEGRATS -->
+            <div id="touch-dpad" class="touch-dpad" aria-label="Controls direccionals">
+              <button class="dpad-btn dpad-up" data-dir="up" type="button" aria-label="Avançar amunt">▲</button>
+              <button class="dpad-btn dpad-left" data-dir="left" type="button" aria-label="Moure esquerra">◀</button>
+              <button class="dpad-btn dpad-center" type="button" tabindex="-1" aria-hidden="true">●</button>
+              <button class="dpad-btn dpad-right" data-dir="right" type="button" aria-label="Moure dreta">▶</button>
+              <button class="dpad-btn dpad-down" data-dir="down" type="button" aria-label="Retrocedir avall">▼</button>
+            </div>
+            <button id="btn-slap" class="btn btn-slap btn-block" type="button" title="Noqueja un jugador proper 2s (Tecla Espai)">
+              👋 Colleja (Espai)
+            </button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- PANTALLA FINAL DE PODI -->
+    <section id="screen-podium" class="screen">
+      <div class="card podium-card">
+        <div class="podium-header">
+          <span class="hero-badge">PARTIDA FINALITZADA</span>
+          <h2 id="podium-winner-title">🏆 Guanyador: ---</h2>
+          <p id="podium-match-meta">Mapa · Temps total</p>
+        </div>
+
+        <div id="podium-steps" class="podium-steps"></div>
+
+        <div class="ranking-table-wrap">
+          <table class="ranking-table">
+            <thead>
+              <tr>
+                <th>Pos.</th>
+                <th>Corredor</th>
+                <th>Dorsal</th>
+                <th>Estat</th>
+                <th>Progrés</th>
+                <th>Faltes</th>
+                <th>Temps</th>
+              </tr>
+            </thead>
+            <tbody id="podium-ranking-body"></tbody>
+          </table>
+        </div>
+
+        <div class="podium-actions">
+          <button id="btn-play-again" class="btn btn-primary btn-lg" type="button">🔁 Tornar a jugar</button>
+          <button id="btn-back-lobby" class="btn btn-secondary btn-lg" type="button">🏠 Tornar a la sala</button>
+          <button id="btn-exit-home" class="btn btn-ghost btn-lg" type="button">Menú principal</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL DE TUTORIAL -->
+  <div id="tutorial-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="tutorial-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="tutorial-title">📘 Com es juga a «Camina o Aparta»</h3>
+        <button id="btn-close-tutorial" class="btn btn-icon" type="button" aria-label="Tancar tutorial">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="tutorial-step">
+          <div class="t-icon green">🟢</div>
+          <div>
+            <h4>1. Llum Verda — «CORRE!»</h4>
+            <p>El vigilant està d'esquena i l'ull està tancat. Avança cap amunt esquivant els obstacles realistes del mapa.</p>
+          </div>
+        </div>
+        <div class="tutorial-step">
+          <div class="t-icon red">🔴</div>
+          <div>
+            <h4>2. Avís i Llum Vermella — «QUIET!»</h4>
+            <p>Just abans que el vigilant es giri, apareix una alerta amb barra de temps. Quan passa a vermell, atura't completament!</p>
+          </div>
+        </div>
+        <div class="tutorial-step">
+          <div class="t-icon warn">⚡</div>
+          <div>
+            <h4>3. Zona segura i faltes</h4>
+            <p>Darrere de la línia de sortida estàs segur. Un cop creuada, si et mous en vermell sumes una <strong>falta</strong> i tornes a l'inici.</p>
+          </div>
+        </div>
+        <div class="tutorial-step">
+          <div class="t-icon ctrl">🎮</div>
+          <div>
+            <h4>4. Controls, Colleja i Temporitzador</h4>
+            <p>Mou-te amb <strong>W A S D</strong>, <strong>Fletxes</strong> o els botons en pantalla. Prem <strong>Espai</strong> per clavar una <strong>colleja</strong> (noqueja 2 s un rival proper, 10 s de refredament). Arribar a la meta et classifica, i guanya qui creui abans que s'acabi el temps!</p>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-tutorial-ok" class="btn btn-primary" type="button">Entès, a córrer!</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PEU DE PÀGINA CENTRAT EN EL JOC -->
+  <footer class="game-footer">
+    <p id="footer-slogan">Només un pot creuar la meta sense que l'enxampin</p>
+  </footer>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/shared/maps.js?v=13"></script>
+  <script src="/js/audio.js?v=13"></script>
+  <script src="/js/sprites.js?v=13"></script>
+  <script src="/js/renderer.js?v=13"></script>
+  <script src="/js/app.js?v=13"></script>
+</body>
+</html>
