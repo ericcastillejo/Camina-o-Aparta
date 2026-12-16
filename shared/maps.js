@@ -24,12 +24,92 @@
     SLAP_STUN_MS: 2000,
     SLAP_COOLDOWN_MS: 10000,
     SLIPPERY_SPEED_MULT: 1.12,
-    SLIPPERY_ACCEL: 7.5,
-    SLIPPERY_DAMPING: 3.6,
-    SLIPPERY_SLIDE_STOP_SPEED: 8,
+    SLIPPERY_ACCEL: 10,
+    SLIPPERY_DAMPING: 4.8,
+    SLIPPERY_SLIDE_STOP_SPEED: 10,
     SLIPPERY_RED_CATCH_SPEED: 20,
-    STICKY_SPEED_MULT: 0.46
+    STICKY_SPEED_MULT: 0.46,
+    MYSTERY_BOX_RADIUS: 20,
+    MYSTERY_BOX_RESPAWN_MS: 14000,
+    ITEM_SHIELD_MS: 4000,
+    ITEM_SMOKE_MS: 4500,
+    ITEM_SMOKE_RADIUS: 118,
+    ITEM_BOOST_MS: 2400,
+    ITEM_BOOST_MULT: 1.65,
+    COVER_MIN_OBS_W: 88,
+    COVER_MIN_OBS_H: 34,
+    COVER_MAX_DIST_Y: 96,
+    COVER_MAX_MOVE_PX: 42,
+    SABOTAGE_COOLDOWN_MS: 15000,
+    SABOTAGE_ZONE_MS: 10000
   };
+
+  const MAP_POWERS = {
+    futbol: {
+      type: 'projectiles',
+      kind: 'soccer_ball',
+      nom: '⚽ Allau de Pilotes!',
+      descripcio: 'Pilotes en joc! Esquiva-les o t’empenyeran!',
+      durationMs: 4200
+    },
+    politica: {
+      type: 'speed_mod',
+      speedMult: 0.7,
+      nom: '🏛️ Decret de Contenció!',
+      descripcio: 'Velocitat reduïda al 70% durant el debat!',
+      durationMs: 3600
+    },
+    anime: {
+      type: 'wind',
+      nom: '🌪️ Vent dels Titans!',
+      descripcio: 'Forta ràfega lateral que empeny els corredors!',
+      durationMs: 3600
+    },
+    youtube: {
+      type: 'speed_mod',
+      speedMult: 1.34,
+      nom: '📺 Hype del Directe!',
+      descripcio: 'Velocitat +34%! Vigila de frenar a temps!',
+      durationMs: 3800
+    },
+    calamar: {
+      type: 'tremor',
+      nom: '🏜️ Tremolor de l’Arena!',
+      descripcio: 'El terra tremola i desvia lleugerament el pas!',
+      durationMs: 3500
+    },
+    nadal: {
+      type: 'projectiles',
+      kind: 'snowball',
+      nom: '⛄ Boles de Neu Gegants!',
+      descripcio: 'Allau de neu des del trineu! Apartat!',
+      durationMs: 4200
+    },
+    stranger: {
+      type: 'invert',
+      invertControls: true,
+      nom: '🙃 Món del Revés!',
+      descripcio: 'Controls invertits breument mentre és verd!',
+      durationMs: 3200
+    },
+    esports_ia: {
+      type: 'drones',
+      kind: 'cyber_drone',
+      nom: '🤖 Drons Sentinella!',
+      descripcio: 'Drons làser patrullant horitzontalment!',
+      durationMs: 4000
+    }
+  };
+
+  const MYSTERY_ITEMS = {
+    shield: { id: 'shield', icon: '🛡️', nom: 'Escut anti-vermell' },
+    smoke: { id: 'smoke', icon: '💨', nom: 'Cortina de fum' },
+    boost: { id: 'boost', icon: '⚡', nom: 'Impuls turbo' }
+  };
+
+  function getMapPower(mapId) {
+    return MAP_POWERS[mapId] || MAP_POWERS.calamar;
+  }
 
   const DIFFICULTIES = {
     facil: {
@@ -423,13 +503,202 @@
     };
   }
 
+  function clamp(val, min, max) {
+    return Math.max(min, Math.min(max, val));
+  }
+
+  function resolveCircleRect(px, py, radius, rect) {
+    const closestX = clamp(px, rect.x, rect.x + rect.w);
+    const closestY = clamp(py, rect.y, rect.y + rect.h);
+    const dx = px - closestX;
+    const dy = py - closestY;
+    const distSq = dx * dx + dy * dy;
+
+    if (distSq >= radius * radius) return { x: px, y: py };
+
+    if (distSq === 0) {
+      const leftPen = px - rect.x;
+      const rightPen = rect.x + rect.w - px;
+      const topPen = py - rect.y;
+      const bottomPen = rect.y + rect.h - py;
+      const minPen = Math.min(leftPen, rightPen, topPen, bottomPen);
+      if (minPen === topPen) return { x: px, y: rect.y - radius };
+      if (minPen === bottomPen) return { x: px, y: rect.y + rect.h + radius };
+      if (minPen === leftPen) return { x: rect.x - radius, y: py };
+      return { x: rect.x + rect.w + radius, y: py };
+    }
+
+    const dist = Math.sqrt(distSq);
+    const overlap = radius - dist;
+    return {
+      x: px + (dx / dist) * overlap,
+      y: py + (dy / dist) * overlap
+    };
+  }
+
+  function computeProgress(y) {
+    const total = GAME_CONFIG.SPAWN_Y - GAME_CONFIG.FINISH_LINE_Y;
+    const covered = GAME_CONFIG.SPAWN_Y - y;
+    return clamp(Math.round((covered / total) * 100), 0, 100);
+  }
+
+  function getTerrainEffectAt(layout, x, y, extraZones = null) {
+    if (Array.isArray(extraZones)) {
+      for (const z of extraZones) {
+        if (x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h) {
+          return z.type;
+        }
+      }
+    }
+    if (!layout || !Array.isArray(layout.zones)) return null;
+    for (const z of layout.zones) {
+      if (x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h) {
+        return z.type;
+      }
+    }
+    return null;
+  }
+
+  function isLargeCoverObstacle(obs) {
+    return Boolean(
+      obs && obs.w >= GAME_CONFIG.COVER_MIN_OBS_W && obs.h >= GAME_CONFIG.COVER_MIN_OBS_H
+    );
+  }
+
+  function isBehindLargeCover(layout, x, y) {
+    if (!layout || !Array.isArray(layout.obstacles) || !layout.guardian) return false;
+    const gx = layout.guardian.x;
+    const gy = layout.guardian.y;
+
+    for (const obs of layout.obstacles) {
+      if (!isLargeCoverObstacle(obs)) continue;
+      const obsBottom = obs.y + obs.h;
+      if (y <= obsBottom - 2 || y > obsBottom + GAME_CONFIG.COVER_MAX_DIST_Y) continue;
+      const dyObs = obsBottom - gy;
+      const dyPlayer = y - gy;
+      if (dyObs <= 10 || dyPlayer <= dyObs) continue;
+
+      const ratio = dyPlayer / dyObs;
+      const shadowLeft = gx + (obs.x + 8 - gx) * ratio;
+      const shadowRight = gx + (obs.x + obs.w - 8 - gx) * ratio;
+      if (x >= shadowLeft && x <= shadowRight) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Advances a runner one simulation step identically on server and client prediction.
+   */
+  function stepRunnerPhysics(entity, inputDx, inputDy, dt, layout, diffCfg, allowInput = true, opts = {}) {
+    entity.terrainEffect = getTerrainEffectAt(layout, entity.x, entity.y, opts.extraZones);
+
+    let dx = allowInput ? Number(inputDx) || 0 : 0;
+    let dy = allowInput ? Number(inputDy) || 0 : 0;
+    const mapPower = opts.mapPower || null;
+
+    if (allowInput && mapPower && mapPower.invertControls) {
+      dx = -dx;
+      dy = -dy;
+    }
+
+    let mag = Math.hypot(dx, dy);
+    if (mag > 1) {
+      dx /= mag;
+      dy /= mag;
+      mag = 1;
+    }
+
+    const isMovingInput = mag > 0.05;
+    let speedMult =
+      entity.terrainEffect === 'sticky'
+        ? GAME_CONFIG.STICKY_SPEED_MULT
+        : entity.terrainEffect === 'slippery'
+          ? GAME_CONFIG.SLIPPERY_SPEED_MULT
+          : 1;
+    if (opts.boostActive) {
+      speedMult *= GAME_CONFIG.ITEM_BOOST_MULT;
+    }
+    if (allowInput && mapPower && mapPower.speedMult) {
+      speedMult *= mapPower.speedMult;
+    }
+    if (opts.speedScale) {
+      speedMult *= opts.speedScale;
+    }
+    const targetSpeed = diffCfg.playerSpeed * speedMult;
+
+    if (entity.terrainEffect === 'slippery') {
+      if (isMovingInput) {
+        const alpha = 1 - Math.exp(-GAME_CONFIG.SLIPPERY_ACCEL * dt);
+        entity.vx += (dx * targetSpeed - entity.vx) * alpha;
+        entity.vy += (dy * targetSpeed - entity.vy) * alpha;
+      } else {
+        const damp = Math.exp(-GAME_CONFIG.SLIPPERY_DAMPING * dt);
+        entity.vx *= damp;
+        entity.vy *= damp;
+        if (Math.hypot(entity.vx, entity.vy) < GAME_CONFIG.SLIPPERY_SLIDE_STOP_SPEED) {
+          entity.vx = 0;
+          entity.vy = 0;
+        }
+      }
+    } else if (isMovingInput) {
+      entity.vx = dx * targetSpeed;
+      entity.vy = dy * targetSpeed;
+    } else {
+      entity.vx = 0;
+      entity.vy = 0;
+    }
+
+    const windX = allowInput && mapPower ? Number(mapPower.windX) || 0 : 0;
+    const windY = allowInput && mapPower ? Number(mapPower.windY) || 0 : 0;
+    const totalVx = entity.vx + windX;
+    const totalVy = entity.vy + windY;
+
+    const velMag = Math.hypot(totalVx, totalVy);
+    if (velMag > 1) {
+      entity.walking = isMovingInput || Math.hypot(entity.vx, entity.vy) > 18;
+      entity.x = clamp(
+        entity.x + totalVx * dt,
+        GAME_CONFIG.PLAYER_RADIUS + 14,
+        GAME_CONFIG.ARENA_WIDTH - GAME_CONFIG.PLAYER_RADIUS - 14
+      );
+      entity.y = clamp(
+        entity.y + totalVy * dt,
+        GAME_CONFIG.FINISH_LINE_Y - 24,
+        GAME_CONFIG.ARENA_HEIGHT - GAME_CONFIG.PLAYER_RADIUS - 18
+      );
+      if (layout && Array.isArray(layout.obstacles)) {
+        for (const obs of layout.obstacles) {
+          const resolved = resolveCircleRect(entity.x, entity.y, GAME_CONFIG.PLAYER_RADIUS, obs);
+          entity.x = resolved.x;
+          entity.y = resolved.y;
+        }
+      }
+    } else {
+      entity.walking = false;
+    }
+
+    entity.progres = computeProgress(entity.y);
+  }
+
   return {
     GAME_CONFIG,
     DIFFICULTIES,
     CHARACTER_OPTIONS,
     MAPS,
+    MAP_POWERS,
+    MYSTERY_ITEMS,
     getMapById,
+    getMapPower,
     getDifficultyConfig,
-    sanitizeCharacter
+    sanitizeCharacter,
+    clamp,
+    resolveCircleRect,
+    computeProgress,
+    getTerrainEffectAt,
+    isLargeCoverObstacle,
+    isBehindLargeCover,
+    stepRunnerPhysics
   };
 });

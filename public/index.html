@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Camina o Aparta — Curseta Multijugador</title>
-  <link rel="stylesheet" href="/css/styles.css?v=13" />
+  <link rel="stylesheet" href="/css/styles.css?v=17" />
 </head>
 <body>
   <div class="bg-grid" aria-hidden="true"></div>
@@ -319,12 +319,20 @@
             </div>
           </div>
 
+          <div id="power-banner" class="power-banner hidden" role="status">
+            <div id="power-banner-text" class="power-banner-text">⚡ PODER DEL MAPA</div>
+            <div class="power-bar-track">
+              <div id="power-bar-fill" class="power-bar-fill"></div>
+            </div>
+          </div>
+
           <div id="spectator-bar" class="spectator-bar hidden" aria-live="polite">
             <span class="spec-badge">👁️ ESPECTADOR</span>
             <button id="btn-spec-prev" class="btn btn-ghost btn-xs" type="button" title="Jugador anterior (← / A)">◀</button>
             <strong id="spectator-target-name">---</strong>
             <button id="btn-spec-next" class="btn btn-ghost btn-xs" type="button" title="Següent jugador (→ / D)">▶</button>
             <button id="btn-spec-me" class="btn btn-secondary btn-xs" type="button" title="Tornar a la teva càmera a la meta">Meta</button>
+            <button id="btn-sabotage" class="btn btn-sabotage btn-xs" type="button" title="Posa una taca relliscosa al líder (15s refredament)">💣 Sabotatge</button>
           </div>
 
           <div id="game-toast" class="game-toast hidden"></div>
@@ -360,9 +368,14 @@
               <button class="dpad-btn dpad-right" data-dir="right" type="button" aria-label="Moure dreta">▶</button>
               <button class="dpad-btn dpad-down" data-dir="down" type="button" aria-label="Retrocedir avall">▼</button>
             </div>
-            <button id="btn-slap" class="btn btn-slap btn-block" type="button" title="Noqueja un jugador proper 2s (Tecla Espai)">
-              👋 Colleja (Espai)
-            </button>
+            <div class="dock-action-row">
+              <button id="btn-slap" class="btn btn-slap" type="button" title="Noqueja un jugador proper 2s (Tecla Espai)">
+                👋 Colleja (Espai)
+              </button>
+              <button id="btn-use-item" class="btn btn-item" type="button" disabled title="Utilitza l'ítem de caixa misteriosa (Tecla E)">
+                🎁 Cap ítem (E)
+              </button>
+            </div>
           </div>
         </aside>
       </div>
@@ -454,10 +467,10 @@
   </footer>
 
   <script src="/socket.io/socket.io.js"></script>
-  <script src="/shared/maps.js?v=13"></script>
-  <script src="/js/audio.js?v=13"></script>
-  <script src="/js/sprites.js?v=13"></script>
-  <script src="/js/renderer.js?v=13"></script>
-  <script src="/js/app.js?v=13"></script>
+  <script src="/shared/maps.js?v=17"></script>
+  <script src="/js/audio.js?v=17"></script>
+  <script src="/js/sprites.js?v=17"></script>
+  <script src="/js/renderer.js?v=17"></script>
+  <script src="/js/app.js?v=17"></script>
 </body>
 </html>

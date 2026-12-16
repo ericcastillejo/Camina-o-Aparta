@@ -1,5 +1,13 @@
 (function () {
-  const { CHARACTER_OPTIONS, DIFFICULTIES, MAPS, getMapById, getDifficultyConfig } = window.CaminaMaps;
+  const {
+    CHARACTER_OPTIONS,
+    DIFFICULTIES,
+    MAPS,
+    MYSTERY_ITEMS,
+    getMapById,
+    getDifficultyConfig,
+    stepRunnerPhysics
+  } = window.CaminaMaps;
   const { drawCharacter, drawGuardian } = window.GameSprites;
 
   const FOOTER_SLOGANS = [
@@ -38,6 +46,25 @@
     keys: { up: false, down: false, left: false, right: false },
     dpad: { up: false, down: false, left: false, right: false },
     lastSentInput: { dx: 0, dy: 0 },
+    inputSeq: 0,
+    lastInputChangedAt: 0,
+    stopAckSeq: 0,
+    stopAckSentAt: 0,
+    localPred: {
+      initialized: false,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      progres: 0,
+      terrainEffect: null,
+      walking: false,
+      lastCaughtAt: 0,
+      wasStunned: false,
+      corrX: 0,
+      corrY: 0,
+      history: []
+    },
     dpadVisible: true
   };
 
@@ -98,14 +125,19 @@
     countdownNumber: document.getElementById('countdown-number'),
     warningBanner: document.getElementById('warning-banner'),
     warningBarFill: document.getElementById('warning-bar-fill'),
+    powerBanner: document.getElementById('power-banner'),
+    powerBannerText: document.getElementById('power-banner-text'),
+    powerBarFill: document.getElementById('power-bar-fill'),
     gameToast: document.getElementById('game-toast'),
     spectatorBar: document.getElementById('spectator-bar'),
     spectatorTargetName: document.getElementById('spectator-target-name'),
     btnSpecPrev: document.getElementById('btn-spec-prev'),
     btnSpecNext: document.getElementById('btn-spec-next'),
     btnSpecMe: document.getElementById('btn-spec-me'),
+    btnSabotage: document.getElementById('btn-sabotage'),
     touchDpad: document.getElementById('touch-dpad'),
     btnSlap: document.getElementById('btn-slap'),
+    btnUseItem: document.getElementById('btn-use-item'),
     dockControlsCard: document.getElementById('dock-controls-card'),
     guardianCamCanvas: document.getElementById('guardian-cam-canvas'),
     dockMapName: document.getElementById('dock-map-name'),
@@ -493,6 +525,16 @@
       els.warningBanner.classList.add('hidden');
     }
 
+    if (state.mapPower && state.state === 'PLAYING') {
+      const pDur = Math.max(1, state.mapPower.durationMs || 3500);
+      const pPct = Math.max(0, Math.min(100, (state.mapPower.remainingMs / pDur) * 100));
+      els.powerBannerText.textContent = `${state.mapPower.nom} — ${state.mapPower.descripcio}`;
+      els.powerBarFill.style.width = `${pPct}%`;
+      els.powerBanner.classList.remove('hidden');
+    } else {
+      els.powerBanner.classList.add('hidden');
+    }
+
     const me = state.players.find((p) => p.id === appState.myId);
     const isFinishedSpectating = Boolean(me && me.finishedAt != null && state.state === 'PLAYING');
     if (me) {
@@ -506,6 +548,10 @@
       } else if (me.stunnedRemainingMs > 0) {
         els.statusCommand.textContent = `💫 NOQUEJAT (${(me.stunnedRemainingMs / 1000).toFixed(1)}s)`;
         els.statusSubtext.textContent = 'T’han clavat una colleja!';
+      } else if (Number(me.shieldRemainingMs) > 0) {
+        els.statusSubtext.textContent = `🛡️ Escut anti-vermell actiu (${(me.shieldRemainingMs / 1000).toFixed(1)}s)!`;
+      } else if (isRed && me.inCover) {
+        els.statusSubtext.textContent = '🧱 Cobert darrere obstacle! Et pots moure una mica sense detecció.';
       } else if (!isRed && !isWarning && me.terrainEffect === 'slippery') {
         els.statusSubtext.textContent = '❄️ Zona que rellisca! Costa frenar en sec en vermell!';
       } else if (!isRed && !isWarning && me.terrainEffect === 'sticky') {
@@ -518,6 +564,14 @@
         els.btnSlap.disabled = blocked || cd > 0;
         els.btnSlap.classList.toggle('cooldown', cd > 0);
         els.btnSlap.textContent = cd > 0 ? `⏳ Colleja (${(cd / 1000).toFixed(1)}s)` : '👋 Colleja (Espai)';
+      }
+
+      if (els.btnUseItem) {
+        const itemDef = me.item ? MYSTERY_ITEMS[me.item] : null;
+        const blocked = me.finishedAt != null || me.stunnedRemainingMs > 0 || state.state !== 'PLAYING';
+        els.btnUseItem.disabled = blocked || !itemDef;
+        els.btnUseItem.classList.toggle('has-item', Boolean(itemDef && !blocked));
+        els.btnUseItem.textContent = itemDef ? `${itemDef.icon} ${itemDef.nom.split(' ')[0]} (E)` : '🎁 Cap ítem (E)';
       }
     }
 
@@ -541,6 +595,13 @@
         target && target.id === appState.myId
           ? 'Tu (Meta)'
           : `${targetCleanName} (${target.finishedAt != null ? 'META' : `${target.progres}%`})`;
+
+      if (els.btnSabotage && me) {
+        const sabCd = Number(me.sabotageCooldownRemainingMs || 0);
+        const hasActiveRunner = state.players.some((p) => p.finishedAt == null);
+        els.btnSabotage.disabled = sabCd > 0 || !hasActiveRunner;
+        els.btnSabotage.textContent = sabCd > 0 ? `⏳ ${Math.ceil(sabCd / 1000)}s` : '💣 Sabotatge';
+      }
       els.spectatorBar.classList.remove('hidden');
     } else {
       appState.spectatePlayerId = null;
@@ -726,8 +787,7 @@
     showScreen('podium');
   }
 
-  function computeAndSendInput() {
-    if (appState.screen !== 'game') return;
+  function getActiveInputVector() {
     const up = appState.keys.up || appState.dpad.up;
     const down = appState.keys.down || appState.dpad.down;
     const left = appState.keys.left || appState.dpad.left;
@@ -740,23 +800,349 @@
       dx /= mag;
       dy /= mag;
     }
+    return { dx, dy };
+  }
+
+  function resetLocalPrediction() {
+    const lp = appState.localPred;
+    lp.initialized = false;
+    lp.x = 0;
+    lp.y = 0;
+    lp.vx = 0;
+    lp.vy = 0;
+    lp.progres = 0;
+    lp.terrainEffect = null;
+    lp.walking = false;
+    lp.lastCaughtAt = 0;
+    lp.wasStunned = false;
+    lp.corrX = 0;
+    lp.corrY = 0;
+    lp.history = [];
+    appState.inputSeq = 0;
+    appState.lastInputChangedAt = 0;
+    appState.lastSentInput = { dx: 0, dy: 0 };
+    appState.stopAckSeq = 0;
+    appState.stopAckSentAt = 0;
+  }
+
+  function reconcileLocalPrediction(state) {
+    if (!state || !Array.isArray(state.players)) return;
+    const serverMe = state.players.find((p) => p.id === appState.myId);
+    if (!serverMe) return;
+
+    const lp = appState.localPred;
+    const caughtAt = serverMe.lastCaughtAt || 0;
+    const isStunned = Number(serverMe.stunnedRemainingMs) > 0;
+    const distFromServer = Math.hypot(serverMe.x - lp.x, serverMe.y - lp.y);
+
+    // Només re-sincronitzem de cop davant discontinuïtats reals (ronda nova, falta, meta, teleport).
+    if (
+      !lp.initialized ||
+      state.state !== 'PLAYING' ||
+      caughtAt !== lp.lastCaughtAt ||
+      serverMe.finishedAt != null ||
+      distFromServer > 120
+    ) {
+      if (serverMe.finishedAt != null && lp.initialized) {
+        resetAllInputs();
+      }
+      lp.initialized = true;
+      lp.x = serverMe.x;
+      lp.y = serverMe.y;
+      lp.vx = serverMe.vx || 0;
+      lp.vy = serverMe.vy || 0;
+      lp.progres = serverMe.progres;
+      lp.terrainEffect = serverMe.terrainEffect || null;
+      lp.walking = Boolean(serverMe.walking);
+      lp.lastCaughtAt = caughtAt;
+      lp.wasStunned = isStunned;
+      lp.corrX = 0;
+      lp.corrY = 0;
+      lp.history = [];
+      return;
+    }
+
+    if (isStunned && !lp.wasStunned) {
+      lp.vx = 0;
+      lp.vy = 0;
+      lp.walking = false;
+      lp.history = [];
+      appState.stopAckSeq = 0;
+    }
+    lp.wasStunned = isStunned;
+
+    const now = performance.now();
+    while (lp.history.length > 0 && now - lp.history[0].t > 600) {
+      lp.history.shift();
+    }
+
+    const activeVec = getActiveInputVector();
+    const isPressingInput = Math.hypot(activeVec.dx, activeVec.dy) > 0.05;
+
+    // Finestra curta per no lluitar contra el servidor mentre encara rep l'input nou.
+    if (
+      isPressingInput &&
+      (serverMe.lastInputSeq || 0) < appState.inputSeq &&
+      now - appState.lastInputChangedAt < 120
+    ) {
+      return;
+    }
+
+    // En parar, esperem a que el servidor processi l'aturada abans de corregir:
+    // si no, el servidor encara avança i la correcció faria lliscar el jugador enrere.
+    const stopAcked =
+      !isPressingInput &&
+      appState.stopAckSeq > 0 &&
+      (serverMe.lastInputSeq || 0) >= appState.stopAckSeq;
+    if (
+      !isPressingInput &&
+      appState.stopAckSeq > 0 &&
+      !stopAcked &&
+      now - appState.lastInputChangedAt < 600
+    ) {
+      return;
+    }
+
+    // Quan estem parats no hi ha moviment a compensar: comparem amb la posició actual.
+    // Quan ens movem, comparem amb la mostra predictiva més propera al snapshot del servidor.
+    let baseX = lp.x;
+    let baseY = lp.y;
+    if (isPressingInput && !isStunned && lp.history.length > 0) {
+      let best = null;
+      let bestDist = Infinity;
+      for (const h of lp.history) {
+        const d = Math.hypot(serverMe.x - h.x, serverMe.y - h.y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = h;
+        }
+      }
+      if (best) {
+        baseX = best.x;
+        baseY = best.y;
+      }
+    }
+
+    const errX = serverMe.x - baseX;
+    const errY = serverMe.y - baseY;
+    const errMag = Math.hypot(errX, errY);
+
+    // Un sol ajust en rebre l'ack de l'aturada: ni lliscament ni micro-salt en reprendre.
+    if (stopAcked) {
+      if (errMag > 2) {
+        lp.x = serverMe.x;
+        lp.y = serverMe.y;
+        lp.vx = serverMe.vx || 0;
+        lp.vy = serverMe.vy || 0;
+        lp.progres = serverMe.progres;
+      }
+      lp.corrX = 0;
+      lp.corrY = 0;
+      lp.history = [];
+      appState.stopAckSeq = 0;
+      return;
+    }
+
+    // L'estat del servidor s'arrodoneix a 0.1px i arriba cada 40ms: ignorem el jitter insignificant.
+    if (errMag < 1.5) {
+      lp.corrX = 0;
+      lp.corrY = 0;
+      return;
+    }
+
+    // En parar, un empushó d'altre jugador/projectil es suavitza en lloc de fer un teleport.
+    if (!isPressingInput && errMag > 70) {
+      lp.x = serverMe.x;
+      lp.y = serverMe.y;
+      lp.vx = serverMe.vx || 0;
+      lp.vy = serverMe.vy || 0;
+      lp.progres = serverMe.progres;
+      lp.corrX = 0;
+      lp.corrY = 0;
+      lp.history = [];
+      return;
+    }
+
+    // Substituïm (mai acumulem) la correcció: els snapshots a 25Hz no s'han d'acumular.
+    lp.corrX = errX;
+    lp.corrY = errY;
+  }
+
+  function stepLocalPrediction(dt, now) {
+    const state = appState.gameState;
+    const layout = appState.layout;
+    const lp = appState.localPred;
+    if (!lp.initialized || !state || !layout) return;
+
+    const serverMe = state.players.find((p) => p.id === appState.myId);
+    if (!serverMe) return;
+
+    if (
+      state.state !== 'PLAYING' ||
+      serverMe.finishedAt != null ||
+      Number(serverMe.stunnedRemainingMs) > 0
+    ) {
+      const alpha = 1 - Math.exp(-20 * dt);
+      lp.x += (serverMe.x - lp.x) * alpha;
+      lp.y += (serverMe.y - lp.y) * alpha;
+      lp.vx = 0;
+      lp.vy = 0;
+      lp.walking = false;
+      lp.progres = serverMe.progres;
+      lp.terrainEffect = serverMe.terrainEffect || null;
+      lp.corrX = 0;
+      lp.corrY = 0;
+      return;
+    }
+
+    if (Math.abs(lp.corrX) > 0.25 || Math.abs(lp.corrY) > 0.25) {
+      const recAlpha = 1 - Math.exp(-22 * dt);
+      const stepX = lp.corrX * recAlpha;
+      const stepY = lp.corrY * recAlpha;
+      lp.x += stepX;
+      lp.y += stepY;
+      lp.corrX -= stepX;
+      lp.corrY -= stepY;
+    } else {
+      lp.corrX = 0;
+      lp.corrY = 0;
+    }
+
+    const diffCfg = getDifficultyConfig(state.dificultat);
+    const { dx, dy } = getActiveInputVector();
+    const isPressingInput = Math.hypot(dx, dy) > 0.05;
+
+    if (!isPressingInput) {
+      // No descartem la correcció pendent: s'aplica fins i tot estant parat per evitar el "slip" en reprendre.
+      if (lp.terrainEffect !== 'slippery') {
+        lp.vx = 0;
+        lp.vy = 0;
+        lp.walking = false;
+      }
+    }
+
+    const allowInput = state.light === 'GREEN' || Boolean(serverMe.inCover);
+    stepRunnerPhysics(lp, dx, dy, dt, layout, diffCfg, allowInput, {
+      extraZones: state.sabotageZones,
+      boostActive: Number(serverMe.boostRemainingMs) > 0,
+      mapPower: state.light === 'GREEN' ? state.mapPower : null,
+      speedScale: state.light === 'RED' && serverMe.inCover ? 0.52 : 1
+    });
+
+    if (isPressingInput) {
+      lp.history.push({ t: now, x: lp.x, y: lp.y, seq: appState.inputSeq });
+      if (lp.history.length > 48) {
+        lp.history.shift();
+      }
+    }
+  }
+
+  function buildPredictedRenderState(state) {
+    const lp = appState.localPred;
+    if (!lp.initialized || !state || !Array.isArray(state.players)) return state;
+    const players = state.players.map((p) => {
+      if (p.id !== appState.myId || p.finishedAt != null) return p;
+      return {
+        ...p,
+        x: lp.x,
+        y: lp.y,
+        walking: lp.walking,
+        terrainEffect: lp.terrainEffect,
+        progres: lp.progres
+      };
+    });
+    return { ...state, players };
+  }
+
+  function computeAndSendInput() {
+    if (appState.screen !== 'game') return;
+    const { dx, dy } = getActiveInputVector();
 
     if (
       Math.abs(dx - appState.lastSentInput.dx) > 0.01 ||
       Math.abs(dy - appState.lastSentInput.dy) > 0.01
     ) {
+      appState.inputSeq += 1;
+      appState.lastInputChangedAt = performance.now();
       appState.lastSentInput = { dx, dy };
-      socket.emit('player:input', { dx, dy });
+      socket.emit('player:input', { dx, dy, seq: appState.inputSeq });
+
+      const isStopping = Math.hypot(dx, dy) <= 0.05;
+      if (
+        isStopping &&
+        appState.gameState &&
+        appState.gameState.state === 'PLAYING'
+      ) {
+        // Vigilància de l'ack: si el "stop" no arriba, el servidor podria seguir movent el jugador.
+        appState.stopAckSeq = appState.inputSeq;
+        appState.stopAckSentAt = performance.now();
+      } else {
+        appState.stopAckSeq = 0;
+      }
+
+      const lp = appState.localPred;
+      if (
+        lp.initialized &&
+        appState.gameState &&
+        appState.gameState.state === 'PLAYING'
+      ) {
+        if (isStopping && lp.terrainEffect !== 'slippery') {
+          lp.vx = 0;
+          lp.vy = 0;
+          lp.walking = false;
+        } else if (appState.gameState.light === 'GREEN') {
+          const serverMe = appState.gameState.players.find((p) => p.id === appState.myId);
+          if (serverMe && serverMe.finishedAt == null && Number(serverMe.stunnedRemainingMs) <= 0) {
+            lp.walking = !isStopping || Math.hypot(lp.vx, lp.vy) > 18;
+          }
+        }
+      }
+    }
+  }
+
+  // Torna a enviar l'aturada fins que el servidor l'ackoregi (evita deriva per un paquet perdut).
+  function ensureStopAcknowledged(now) {
+    if (!appState.stopAckSeq || !appState.gameState || appState.gameState.state !== 'PLAYING') return;
+    const me = appState.gameState.players.find((p) => p.id === appState.myId);
+    if (me && (Number(me.stunnedRemainingMs) > 0 || me.finishedAt != null)) {
+      appState.stopAckSeq = 0;
+      return;
+    }
+    if (me && (me.lastInputSeq || 0) >= appState.stopAckSeq) {
+      appState.stopAckSeq = 0;
+      return;
+    }
+    if (now - appState.stopAckSentAt > 160) {
+      appState.stopAckSentAt = now;
+      socket.emit('player:input', { dx: 0, dy: 0, seq: appState.stopAckSeq });
     }
   }
 
   function resetAllInputs() {
+    appState.stopAckSeq = 0;
     appState.keys = { up: false, down: false, left: false, right: false };
     appState.dpad = { up: false, down: false, left: false, right: false };
     els.touchDpad.querySelectorAll('.dpad-btn').forEach((b) => b.classList.remove('active'));
-    if (appState.lastSentInput.dx !== 0 || appState.lastSentInput.dy !== 0) {
+
+    const lp = appState.localPred;
+    if (lp.initialized) {
+      lp.vx = 0;
+      lp.vy = 0;
+      lp.walking = false;
+      lp.corrX = 0;
+      lp.corrY = 0;
+      lp.history = [];
+    }
+
+    if (
+      appState.lastSentInput.dx !== 0 ||
+      appState.lastSentInput.dy !== 0 ||
+      appState.screen === 'game'
+    ) {
+      appState.inputSeq += 1;
+      appState.lastInputChangedAt = performance.now();
       appState.lastSentInput = { dx: 0, dy: 0 };
-      socket.emit('player:input', { dx: 0, dy: 0 });
+      socket.emit('player:input', { dx: 0, dy: 0, seq: appState.inputSeq });
     }
   }
 
@@ -777,8 +1163,20 @@
       socket.emit('player:slap');
     }
 
+    function triggerUseItem() {
+      if (appState.screen !== 'game') return;
+      socket.emit('player:use_item');
+    }
+
+    function triggerSabotage() {
+      if (appState.screen !== 'game') return;
+      socket.emit('player:sabotage');
+    }
+
     window.addEventListener('keydown', (e) => {
       if (appState.screen !== 'game') return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!els.tutorialModal.classList.contains('hidden')) return;
       const me =
         appState.gameState &&
         appState.gameState.players.find((p) => p.id === appState.myId);
@@ -797,6 +1195,11 @@
       if (e.code === 'Space') {
         e.preventDefault();
         if (!e.repeat) triggerSlap();
+        return;
+      }
+      if (e.code === 'KeyE') {
+        e.preventDefault();
+        if (!e.repeat) triggerUseItem();
         return;
       }
       const dir = keyMap[e.code];
@@ -829,6 +1232,20 @@
       });
     }
 
+    if (els.btnUseItem) {
+      els.btnUseItem.addEventListener('click', (e) => {
+        e.preventDefault();
+        triggerUseItem();
+      });
+    }
+
+    if (els.btnSabotage) {
+      els.btnSabotage.addEventListener('click', (e) => {
+        e.preventDefault();
+        triggerSabotage();
+      });
+    }
+
     window.addEventListener('keyup', (e) => {
       const dir = keyMap[e.code];
       if (!dir) return;
@@ -839,27 +1256,41 @@
     });
 
     window.addEventListener('blur', resetAllInputs);
+    window.addEventListener('pagehide', resetAllInputs);
+    window.addEventListener('contextmenu', resetAllInputs);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) resetAllInputs();
+    });
 
-    // Touch / pointer D-pad
+    // Touch / pointer D-pad with pointer capture so buttons never stick
     els.touchDpad.querySelectorAll('[data-dir]').forEach((btn) => {
       const dir = btn.dataset.dir;
       const press = (e) => {
         e.preventDefault();
+        if (typeof btn.setPointerCapture === 'function') {
+          try {
+            btn.setPointerCapture(e.pointerId);
+          } catch {
+            // Ignore synthetic pointer events without active pointerId
+          }
+        }
         appState.dpad[dir] = true;
         btn.classList.add('active');
         computeAndSendInput();
       };
       const release = (e) => {
         e.preventDefault();
-        appState.dpad[dir] = false;
-        btn.classList.remove('active');
-        computeAndSendInput();
+        if (appState.dpad[dir]) {
+          appState.dpad[dir] = false;
+          btn.classList.remove('active');
+          computeAndSendInput();
+        }
       };
 
       btn.addEventListener('pointerdown', press);
       btn.addEventListener('pointerup', release);
       btn.addEventListener('pointercancel', release);
-      btn.addEventListener('pointerleave', release);
+      btn.addEventListener('lostpointercapture', release);
     });
 
     els.btnToggleDpad.addEventListener('click', () => {
@@ -922,6 +1353,7 @@
 
     function leaveCurrentRoom() {
       resetAllInputs();
+      resetLocalPrediction();
       socket.emit('room:leave');
       appState.roomCode = null;
       appState.partidaId = null;
@@ -933,6 +1365,7 @@
       appState.spectatePlayerId = null;
       appState.spectatorAutoPicked = false;
       els.spectatorBar.classList.add('hidden');
+      els.powerBanner.classList.add('hidden');
       els.hudTimer.textContent = '00:00';
       els.hudTimer.classList.remove('urgent');
       els.hudProgress.textContent = '0%';
@@ -941,6 +1374,7 @@
       els.statusBanner.classList.add('light-green');
       els.countdownOverlay.classList.add('hidden');
       els.warningBanner.classList.add('hidden');
+      els.powerBanner.classList.add('hidden');
       els.gameToast.classList.add('hidden');
       showScreen('home');
     }
@@ -975,6 +1409,7 @@
     // Tutorial modal
     const closeTutorial = () => els.tutorialModal.classList.add('hidden');
     els.btnTutorial.addEventListener('click', () => {
+      resetAllInputs();
       els.tutorialModal.classList.remove('hidden');
     });
     els.btnCloseTutorial.addEventListener('click', closeTutorial);
@@ -1001,11 +1436,13 @@
 
     socket.on('room:back_to_lobby', (lobby) => {
       resetAllInputs();
+      resetLocalPrediction();
       appState.partidaId = null;
       appState.gameState = null;
       appState.spectatePlayerId = null;
       appState.spectatorAutoPicked = false;
       els.spectatorBar.classList.add('hidden');
+      els.powerBanner.classList.add('hidden');
       els.hudTimer.textContent = '00:00';
       els.hudTimer.classList.remove('urgent');
       renderLobby(lobby);
@@ -1014,16 +1451,19 @@
 
     socket.on('game:started', (payload) => {
       resetAllInputs();
+      resetLocalPrediction();
       renderer.resetForNewMatch();
       appState.roomCode = payload.salaCodi;
       appState.partidaId = payload.partidaId;
       appState.layout = payload.layout;
       appState.gameState = payload.state;
+      reconcileLocalPrediction(payload.state);
       appState.lastLight = payload.state.light;
       appState.lastCountdownSec = null;
       appState.spectatePlayerId = null;
       appState.spectatorAutoPicked = false;
       els.spectatorBar.classList.add('hidden');
+      els.powerBanner.classList.add('hidden');
       els.hudTimer.textContent = formatClock(payload.state.remainingMs || 0);
       els.hudTimer.classList.remove('urgent');
       showScreen('game');
@@ -1084,10 +1524,43 @@
       }
     });
 
+    socket.on('game:map_power', (info) => {
+      if (appState.screen !== 'game') return;
+      audio.playPower();
+      showGameToast(`${info.nom} ${info.descripcio}`);
+    });
+
+    socket.on('game:item_picked', (info) => {
+      if (appState.screen !== 'game') return;
+      if (info.playerId === appState.myId) {
+        const itemDef = MYSTERY_ITEMS[info.item];
+        audio.playPickup();
+        showGameToast(`🎁 Has recollit: ${itemDef ? `${itemDef.icon} ${itemDef.nom}` : info.item} (Tecla E)!`);
+      }
+    });
+
+    socket.on('game:item_used', (info) => {
+      if (appState.screen !== 'game') return;
+      const itemDef = MYSTERY_ITEMS[info.item];
+      if (info.playerId === appState.myId) {
+        audio.playItem();
+        showGameToast(`${itemDef ? itemDef.icon : '✨'} Has activat ${itemDef ? itemDef.nom : info.item}!`);
+      } else {
+        showGameToast(`${itemDef ? itemDef.icon : '✨'} ${info.nom} ha usat ${itemDef ? itemDef.nom : info.item}!`);
+      }
+    });
+
+    socket.on('game:sabotage', (info) => {
+      if (appState.screen !== 'game') return;
+      audio.playSabotage();
+      showGameToast(`💣 ${info.attackerNom} ha sabotejat el líder ${info.targetNom} amb gel!`);
+    });
+
     socket.on('game:state', (state) => {
       if (!appState.roomCode || state.salaCodi !== appState.roomCode) return;
       if (appState.partidaId && state.partidaId !== appState.partidaId) return;
       appState.gameState = state;
+      reconcileLocalPrediction(state);
       if (appState.screen === 'game') {
         updateGameHUD(state);
       }
@@ -1145,7 +1618,10 @@
 
   function startRenderLoop() {
     let lastThumbAnim = 0;
+    let lastLoopNow = performance.now();
     function loop(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastLoopNow) / 1000));
+      lastLoopNow = now;
       if (appState.screen === 'home') {
         const ctx = els.previewCanvas.getContext('2d');
         ctx.clearRect(0, 0, els.previewCanvas.width, els.previewCanvas.height);
@@ -1175,15 +1651,27 @@
           }
         }
       } else if (appState.screen === 'game' && appState.gameState && appState.layout) {
+        ensureStopAcknowledged(now);
+        stepLocalPrediction(dt, now);
+        const renderState = buildPredictedRenderState(appState.gameState);
+        if (
+          appState.localPred.initialized &&
+          appState.gameState.state === 'PLAYING'
+        ) {
+          const serverMe = appState.gameState.players.find((p) => p.id === appState.myId);
+          if (serverMe && serverMe.finishedAt == null) {
+            els.hudProgress.textContent = `${appState.localPred.progres}%`;
+          }
+        }
         renderer.render(
-          appState.gameState,
+          renderState,
           appState.layout,
           appState.myId,
           now,
           appState.spectatePlayerId
         );
         if (window.innerWidth >= 960 && els.guardianCamCanvas) {
-          renderer.renderGuardianCam(els.guardianCamCanvas, appState.gameState, appState.layout, now);
+          renderer.renderGuardianCam(els.guardianCamCanvas, renderState, appState.layout, now);
         }
       }
       requestAnimationFrame(loop);

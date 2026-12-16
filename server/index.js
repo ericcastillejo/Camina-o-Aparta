@@ -103,6 +103,16 @@ function createAppServer(options = {}) {
       if (typeof ack === 'function') ack(res);
     });
 
+    socket.on('player:use_item', (_payload, ack) => {
+      const res = roomManager.handleUseItem(socket);
+      if (typeof ack === 'function') ack(res);
+    });
+
+    socket.on('player:sabotage', (_payload, ack) => {
+      const res = roomManager.handleSabotage(socket);
+      if (typeof ack === 'function') ack(res);
+    });
+
     socket.on('disconnect', () => {
       roomManager.handleDisconnect(socket);
     });

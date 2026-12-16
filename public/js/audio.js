@@ -93,6 +93,26 @@
         this.playTone(n, 0.22, 'triangle', 0.16, idx * 0.11);
       });
     }
+
+    playPickup() {
+      this.playTone(659.25, 0.08, 'triangle', 0.14, 0);
+      this.playTone(987.77, 0.12, 'triangle', 0.15, 0.06);
+    }
+
+    playItem() {
+      this.playTone(523.25, 0.08, 'sine', 0.14, 0);
+      this.playTone(783.99, 0.14, 'sine', 0.15, 0.06);
+    }
+
+    playPower() {
+      this.playTone(392, 0.1, 'sawtooth', 0.12, 0);
+      this.playTone(523.25, 0.16, 'triangle', 0.14, 0.09);
+    }
+
+    playSabotage() {
+      this.playTone(311.13, 0.09, 'square', 0.13, 0);
+      this.playTone(233.08, 0.16, 'sawtooth', 0.13, 0.08);
+    }
   }
 
   root.GameAudio = GameAudio;

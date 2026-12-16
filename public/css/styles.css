@@ -1719,6 +1719,58 @@ select:focus {
   border-radius: 9px;
 }
 
+.btn-sabotage {
+  background: linear-gradient(135deg, #ec4899, #dc2626);
+  color: #fff;
+  border: 1px solid rgba(251, 113, 133, 0.55);
+  font-weight: 800;
+}
+
+.btn-sabotage:disabled {
+  background: rgba(30, 41, 59, 0.85);
+  color: var(--text-muted);
+  border-color: rgba(148, 163, 184, 0.25);
+}
+
+.power-banner {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 14;
+  min-width: 240px;
+  max-width: 90%;
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid rgba(56, 189, 248, 0.75);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+  text-align: center;
+  pointer-events: none;
+}
+
+.power-banner-text {
+  font-size: 0.78rem;
+  font-weight: 900;
+  color: #bae6fd;
+  margin-bottom: 4px;
+}
+
+.power-bar-track {
+  width: 100%;
+  height: 5px;
+  background: rgba(0, 0, 0, 0.45);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.power-bar-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #38bdf8, #a855f7);
+  transition: width 0.05s linear;
+}
+
 .game-toast {
   position: absolute;
   top: 72px;
@@ -1781,10 +1833,17 @@ select:focus {
 .dpad-right { grid-column: 3; grid-row: 2; }
 .dpad-down { grid-column: 2; grid-row: 3; }
 
-.btn-slap {
+.dock-action-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  width: 100%;
   margin-top: 7px;
-  padding: 8px 12px;
-  font-size: 0.86rem;
+}
+
+.btn-slap {
+  padding: 7px 6px;
+  font-size: 0.76rem;
   font-weight: 900;
   background: linear-gradient(135deg, #f59e0b, #ef4444);
   color: #fffbeb;
@@ -1797,6 +1856,22 @@ select:focus {
   color: var(--text-muted);
   border-color: rgba(148, 163, 184, 0.25);
   box-shadow: none;
+}
+
+.btn-item {
+  padding: 7px 6px;
+  font-size: 0.76rem;
+  font-weight: 900;
+  background: rgba(30, 41, 59, 0.85);
+  color: var(--text-muted);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.btn-item.has-item {
+  background: linear-gradient(135deg, #06b6d4, #6366f1);
+  color: #ffffff;
+  border-color: rgba(165, 243, 252, 0.65);
+  box-shadow: 0 6px 16px rgba(6, 182, 212, 0.35);
 }
 
 #hud-timer.urgent {

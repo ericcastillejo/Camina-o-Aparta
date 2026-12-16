@@ -28,10 +28,15 @@
     const skin = findOption(CHARACTER_OPTIONS.skinTones, char.skinTone);
     const dorsal = String(char.dorsal || '001').padStart(3, '0');
     const walking = Boolean(player.walking);
+    // Suavitza l'animació en parar: l'amplitud baixa a poc a poc en lloc de saltar a zero.
+    const walkAmp = opts.walkAmp !== undefined ? opts.walkAmp : walking ? 1 : 0;
     const isCaught = opts.isCaught || false;
     const isStunned = opts.isStunned || false;
     const isFinished = opts.isFinished || false;
     const terrainEffect = opts.terrainEffect || null;
+    const hasShield = Boolean(opts.hasShield);
+    const hasBoost = Boolean(opts.hasBoost);
+    const inCover = Boolean(opts.inCover);
 
     ctx.save();
     ctx.translate(x, y);
@@ -67,8 +72,9 @@
       ctx.fill();
     }
 
-    const walkSwing = walking ? Math.sin(time * 0.015) * 4.5 : 0;
-    const bob = walking ? Math.abs(Math.cos(time * 0.015)) * 2.2 : 0;
+    const walkPhase = time * 0.015;
+    const walkSwing = Math.sin(walkPhase) * 4.5 * walkAmp;
+    const bob = Math.abs(Math.cos(walkPhase)) * 2.2 * walkAmp;
 
     // Legs
     ctx.fillStyle = '#0f172a';
@@ -180,6 +186,37 @@
       ctx.beginPath();
       ctx.arc(0, -14, 23, 0, Math.PI * 2);
       ctx.stroke();
+    }
+
+    if (hasShield) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.2)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, -14, 26, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (hasBoost) {
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(-14, 6);
+      ctx.lineTo(-18, 17);
+      ctx.moveTo(14, 6);
+      ctx.lineTo(18, 17);
+      ctx.stroke();
+    }
+
+    if (inCover) {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.8)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(0, -14, 21, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
 
     ctx.restore();

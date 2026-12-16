@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { io: createClient } = require('socket.io-client');
 
-const { MAPS, DIFFICULTIES, GAME_CONFIG } = require('../shared/maps');
+const { MAPS, MAP_POWERS, DIFFICULTIES, GAME_CONFIG, stepRunnerPhysics } = require('../shared/maps');
 const { generateMapLayout, isLayoutPathable } = require('../server/mapGenerator');
 const { createAppServer } = require('../server/index');
 
@@ -73,6 +73,13 @@ test('8 thematic maps and guaranteed pathable random layouts', () => {
       assert.ok(Array.isArray(layout.zones) && layout.zones.length >= 4);
       assert.ok(layout.zones.some((z) => z.type === 'slippery'));
       assert.ok(layout.zones.some((z) => z.type === 'sticky'));
+      assert.ok(
+        Array.isArray(layout.mysteryBoxes) &&
+          layout.mysteryBoxes.length >= 2 &&
+          layout.mysteryBoxes.length <= 3,
+        `${map.id} (${diffId}) should spawn 2-3 mystery boxes`
+      );
+      assert.ok(MAP_POWERS[map.id], `${map.id} should define a unique map power`);
     }
   }
 });
@@ -91,6 +98,9 @@ test('HTML includes Camina o Aparta, Tutorial, difficulty selector, bots toggle,
   assert.ok(html.includes('btn-spec-prev'));
   assert.ok(html.includes('btn-spec-next'));
   assert.ok(html.includes('btn-spec-me'));
+  assert.ok(html.includes('btn-sabotage'));
+  assert.ok(html.includes('btn-use-item'));
+  assert.ok(html.includes('power-banner'));
   assert.ok(!html.includes('Fet amb Node.js'));
   assert.ok(!html.includes('Servidor autoritatiu'));
 });
@@ -564,6 +574,187 @@ test('Special terrain zones: sticky slows players and bots; slippery causes slid
     assert.equal(human.y, human.spawnY);
   } finally {
     master.disconnect();
+    io.close();
+    server.close();
+  }
+});
+
+test('Shared prediction physics matches server movement and echoes input sequence numbers', async () => {
+  const layout = {
+    obstacles: [{ x: 440, y: 900, w: 80, h: 40 }],
+    zones: []
+  };
+  const diffCfg = DIFFICULTIES.mitja;
+  const pred = { x: 480, y: 1000, vx: 0, vy: 0, walking: false, terrainEffect: null, progres: 0 };
+
+  // Stepping forward moves immediately and stops cleanly against obstacle edge
+  for (let i = 0; i < 20; i++) {
+    stepRunnerPhysics(pred, 0, -1, 0.04, layout, diffCfg, true);
+  }
+  assert.ok(pred.y >= 940 + GAME_CONFIG.PLAYER_RADIUS - 0.01);
+  assert.equal(pred.walking, true);
+
+  // Server echoes seq as lastInputSeq in game:state
+  const { server, io, roomManager } = createAppServer({ persistResults: false });
+  await new Promise((resolve) => server.listen(0, resolve));
+  const port = server.address().port;
+  const client = createClient(`http://127.0.0.1:${port}`, { transports: ['websocket'] });
+  try {
+    await waitForEvent(client, 'connect');
+    const created = await emitAck(client, 'room:create', { nom: 'PredUser' });
+    const startedPromise = waitForEvent(client, 'game:started');
+    await emitAck(client, 'room:start', {});
+    await startedPromise;
+
+    const room = roomManager.rooms.get(created.room.code);
+    room.countdownEndsAt = Date.now() - 10;
+    await waitForEvent(client, 'game:state', (s) => s.state === 'PLAYING');
+
+    const ackStatePromise = waitForEvent(
+      client,
+      'game:state',
+      (s) => s.players.some((p) => p.id === client.id && p.lastInputSeq === 7)
+    );
+    client.emit('player:input', { dx: 0, dy: -1, seq: 7 });
+    const ackState = await ackStatePromise;
+    const me = ackState.players.find((p) => p.id === client.id);
+    assert.equal(me.lastInputSeq, 7);
+    assert.equal(typeof me.vx, 'number');
+    assert.equal(typeof me.vy, 'number');
+
+    // Releasing keys on normal ground stops velocity immediately without lingering drift
+    const stopPromise = waitForEvent(
+      client,
+      'game:state',
+      (s) => s.players.some((p) => p.id === client.id && p.lastInputSeq === 8 && !p.walking)
+    );
+    client.emit('player:input', { dx: 0, dy: 0, seq: 8 });
+    const stopState = await stopPromise;
+    const stoppedMe = stopState.players.find((p) => p.id === client.id);
+    assert.equal(stoppedMe.vx, 0);
+    assert.equal(stoppedMe.vy, 0);
+    assert.equal(stoppedMe.walking, false);
+    const yAtStop = room.players.get(client.id).y;
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(room.players.get(client.id).y, yAtStop);
+  } finally {
+    client.disconnect();
+    io.close();
+    server.close();
+  }
+});
+
+test('Map powers, mystery boxes (E items), real obstacle cover in RED, and spectator sabotage', async () => {
+  // Verify shared control-inversion and wind map power physics
+  const layoutSimple = { obstacles: [], zones: [] };
+  const invRunner = { x: 480, y: 800, vx: 0, vy: 0, walking: false, terrainEffect: null, progres: 0 };
+  stepRunnerPhysics(invRunner, 0, -1, 0.1, layoutSimple, DIFFICULTIES.mitja, true, {
+    mapPower: { invertControls: true }
+  });
+  assert.ok(invRunner.y > 800, 'Inverted controls should move runner downward when pressing up');
+
+  const windRunner = { x: 480, y: 800, vx: 0, vy: 0, walking: false, terrainEffect: null, progres: 0 };
+  stepRunnerPhysics(windRunner, 0, 0, 0.2, layoutSimple, DIFFICULTIES.mitja, true, {
+    mapPower: { windX: 65, windY: 20 }
+  });
+  assert.ok(windRunner.x > 485 && windRunner.y > 801, 'Wind power should push runner laterally');
+
+  const { server, io, roomManager } = createAppServer({ persistResults: false });
+  await new Promise((resolve) => server.listen(0, resolve));
+  const port = server.address().port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const finisher = createClient(baseUrl, { transports: ['websocket'] });
+  const runner = createClient(baseUrl, { transports: ['websocket'] });
+  try {
+    await Promise.all([waitForEvent(finisher, 'connect'), waitForEvent(runner, 'connect')]);
+    const created = await emitAck(finisher, 'room:create', { nom: 'LiderMeta', mapId: 'anime' });
+    const code = created.room.code;
+    await emitAck(runner, 'room:join', { code, nom: 'Corredor' });
+
+    const startedPromise = waitForEvent(runner, 'game:started');
+    await emitAck(finisher, 'room:start', {});
+    await startedPromise;
+
+    const room = roomManager.rooms.get(code);
+    room.countdownEndsAt = Date.now() - 10;
+    await waitForEvent(runner, 'game:state', (s) => s.state === 'PLAYING' && s.light === 'GREEN');
+    room.nextSwitchAt = Date.now() + 20000;
+
+    // 1. Trigger map power on Anime (wind)
+    room.nextMapPowerAt = Date.now() - 5;
+    const powerEvt = await waitForEvent(runner, 'game:map_power');
+    assert.equal(powerEvt.mapId, 'anime');
+    assert.equal(powerEvt.type, 'wind');
+    room.activeMapPower = null;
+    room.nextMapPowerAt = Date.now() + 30000;
+
+    // 2. Mystery box pickup + E item usage (shield blocks RED catch)
+    const pRunner = room.players.get(runner.id);
+    room.layout.obstacles = [];
+    room.layout.zones = [];
+    pRunner.x = 480;
+    pRunner.y = 900;
+    room.mysteryBoxes = [{ id: 'box_test', x: 480, y: 900, active: true, respawnAt: 0 }];
+
+    const pickedEvt = await waitForEvent(runner, 'game:item_picked', (e) => e.playerId === runner.id);
+    assert.ok(['shield', 'smoke', 'boost'].includes(pickedEvt.item));
+
+    // Force shield item and use via player:use_item -> must protect from RED violation!
+    pRunner.item = 'shield';
+    const usedRes = await emitAck(runner, 'player:use_item', {});
+    assert.equal(usedRes.ok, true);
+    assert.equal(usedRes.item, 'shield');
+    assert.ok(pRunner.shieldUntil > Date.now());
+
+    room.light = 'RED';
+    room.lightChangedAt = Date.now() - 500;
+    room.nextSwitchAt = Date.now() + 5000;
+    pRunner.wasStoppedOnRed = true;
+    pRunner.faltes = 0;
+    runner.emit('player:input', { dx: 0, dy: -1 });
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(pRunner.faltes, 0, 'Active shield should prevent RED catch');
+    runner.emit('player:input', { dx: 0, dy: 0 });
+    pRunner.shieldUntil = 0;
+
+    // 3. Real cover behind large obstacle lets runner creep slightly during RED without getting caught
+    room.layout.obstacles = [{ id: 'big_wall', x: 416, y: 740, w: 128, h: 48 }];
+    pRunner.x = 480;
+    pRunner.y = 815;
+    pRunner.coverMoveDistance = 0;
+    pRunner.wasStoppedOnRed = false;
+    await waitForEvent(runner, 'game:state', (s) => s.players.some((p) => p.id === runner.id && p.inCover === true));
+    runner.emit('player:input', { dx: 0.4, dy: 0 });
+    await new Promise((r) => setTimeout(r, 120));
+    runner.emit('player:input', { dx: 0, dy: 0 });
+    assert.equal(pRunner.faltes, 0, 'Small creep behind large cover during RED should not trigger catch');
+
+    // 4. Sabotage from finish line puts slippery zone on leader & enforces 15s cooldown
+    const pFinisher = room.players.get(finisher.id);
+    pFinisher.finishedAt = Date.now();
+    pFinisher.finishOrder = 1;
+    pFinisher.progres = 100;
+    pFinisher.sabotageCooldownUntil = 0;
+    room.light = 'GREEN';
+    room.lightChangedAt = Date.now();
+    room.nextSwitchAt = Date.now() + 8000;
+
+    const sabPromise = waitForEvent(runner, 'game:sabotage');
+    const sabRes = await emitAck(finisher, 'player:sabotage', {});
+    assert.equal(sabRes.ok, true);
+    assert.equal(sabRes.targetId, runner.id);
+    assert.equal(sabRes.cooldownMs, 15000);
+    const sabEvt = await sabPromise;
+    assert.equal(sabEvt.zone.type, 'slippery');
+    assert.equal(room.sabotageZones.length, 1);
+
+    const sabCooldownRes = await emitAck(finisher, 'player:sabotage', {});
+    assert.equal(sabCooldownRes.ok, false);
+    assert.ok(sabCooldownRes.cooldownRemainingMs > 1000);
+  } finally {
+    finisher.disconnect();
+    runner.disconnect();
     io.close();
     server.close();
   }

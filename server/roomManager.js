@@ -5,9 +5,17 @@ const {
   DIFFICULTIES,
   CHARACTER_OPTIONS,
   MAPS,
+  MYSTERY_ITEMS,
   getMapById,
+  getMapPower,
   getDifficultyConfig,
-  sanitizeCharacter
+  sanitizeCharacter,
+  clamp,
+  resolveCircleRect,
+  computeProgress,
+  getTerrainEffectAt,
+  isBehindLargeCover,
+  stepRunnerPhysics
 } = require('../shared/maps');
 const { generateMapLayout } = require('./mapGenerator');
 
@@ -54,46 +62,6 @@ function sanitizeNickname(raw) {
     .replace(/\s+/g, ' ')
     .slice(0, 16);
   return clean || `Jugador${Math.floor(100 + Math.random() * 900)}`;
-}
-
-function clamp(val, min, max) {
-  return Math.max(min, Math.min(max, val));
-}
-
-function resolveCircleRect(px, py, radius, rect) {
-  const closestX = clamp(px, rect.x, rect.x + rect.w);
-  const closestY = clamp(py, rect.y, rect.y + rect.h);
-  const dx = px - closestX;
-  const dy = py - closestY;
-  const distSq = dx * dx + dy * dy;
-
-  if (distSq >= radius * radius) return { x: px, y: py };
-
-  if (distSq === 0) {
-    // Center inside rectangle: push out via nearest edge
-    const leftPen = px - rect.x;
-    const rightPen = rect.x + rect.w - px;
-    const topPen = py - rect.y;
-    const bottomPen = rect.y + rect.h - py;
-    const minPen = Math.min(leftPen, rightPen, topPen, bottomPen);
-    if (minPen === topPen) return { x: px, y: rect.y - radius };
-    if (minPen === bottomPen) return { x: px, y: rect.y + rect.h + radius };
-    if (minPen === leftPen) return { x: rect.x - radius, y: py };
-    return { x: rect.x + rect.w + radius, y: py };
-  }
-
-  const dist = Math.sqrt(distSq);
-  const overlap = radius - dist;
-  return {
-    x: px + (dx / dist) * overlap,
-    y: py + (dy / dist) * overlap
-  };
-}
-
-function computeProgress(y) {
-  const total = GAME_CONFIG.SPAWN_Y - GAME_CONFIG.FINISH_LINE_Y;
-  const covered = GAME_CONFIG.SPAWN_Y - y;
-  return clamp(Math.round((covered / total) * 100), 0, 100);
 }
 
 class RoomManager {
@@ -187,6 +155,11 @@ class RoomManager {
       finishedAt: 0,
       finishCounter: 0,
       winnerId: null,
+      activeMapPower: null,
+      nextMapPowerAt: 0,
+      mysteryBoxes: [],
+      smokeClouds: [],
+      sabotageZones: [],
       tickTimer: null
     };
 
@@ -226,11 +199,11 @@ class RoomManager {
     return { ok: true, room: this.serializeLobby(room), playerId: socket.id };
   }
 
-  _createBotAI() {
-    const roll = Math.random();
+  _createBotAI(forcePro = false) {
+    const roll = forcePro ? 0.1 : Math.random();
     let tier = 'normal';
     let speedFactor = 0.9 + Math.random() * 0.08;
-    let slipChance = 0.02 + Math.random() * 0.02;
+    let slipChance = 0.015 + Math.random() * 0.015;
     let warningBrakeChance = 0.96;
     let pauseChance = 0.002;
     let jukeChance = 0.02;
@@ -282,7 +255,7 @@ class RoomManager {
     };
   }
 
-  _buildPlayer(id, payload, isMaster, isBot = false) {
+  _buildPlayer(id, payload, isMaster, isBot = false, forceProBot = false) {
     return {
       id,
       nom: sanitizeNickname(payload.nom),
@@ -294,6 +267,7 @@ class RoomManager {
       spawnX: GAME_CONFIG.ARENA_WIDTH / 2,
       spawnY: GAME_CONFIG.SPAWN_Y,
       input: { dx: 0, dy: 0 },
+      lastInputSeq: 0,
       vx: 0,
       vy: 0,
       terrainEffect: null,
@@ -304,11 +278,17 @@ class RoomManager {
       lastCaughtAt: 0,
       stunnedUntil: 0,
       slapCooldownUntil: 0,
+      sabotageCooldownUntil: 0,
+      item: null,
+      shieldUntil: 0,
+      boostUntil: 0,
+      inCover: false,
+      coverMoveDistance: 0,
       finishedAt: null,
       finishOrder: null,
       finishTimeMs: null,
       walking: false,
-      botAI: isBot ? this._createBotAI() : null
+      botAI: isBot ? this._createBotAI(forceProBot) : null
     };
   }
 
@@ -424,7 +404,8 @@ class RoomManager {
           }
         },
         false,
-        true
+        true,
+        i === 0
       );
       room.players.set(botId, botPlayer);
     }
@@ -457,6 +438,11 @@ class RoomManager {
     room.finishCounter = 0;
     room.winnerId = null;
     room.finishedAt = 0;
+    room.activeMapPower = null;
+    room.nextMapPowerAt = 0;
+    room.mysteryBoxes = (room.layout.mysteryBoxes || []).map((b) => ({ ...b, active: true, respawnAt: 0 }));
+    room.smokeClouds = [];
+    room.sabotageZones = [];
 
     const now = Date.now();
     room.countdownEndsAt = now + GAME_CONFIG.COUNTDOWN_MS;
@@ -477,6 +463,7 @@ class RoomManager {
       p.x = p.spawnX;
       p.y = p.spawnY;
       p.input = { dx: 0, dy: 0 };
+      p.lastInputSeq = 0;
       p.vx = 0;
       p.vy = 0;
       p.terrainEffect = null;
@@ -487,6 +474,12 @@ class RoomManager {
       p.lastCaughtAt = 0;
       p.stunnedUntil = 0;
       p.slapCooldownUntil = 0;
+      p.sabotageCooldownUntil = 0;
+      p.item = null;
+      p.shieldUntil = 0;
+      p.boostUntil = 0;
+      p.inCover = false;
+      p.coverMoveDistance = 0;
       p.finishedAt = null;
       p.finishOrder = null;
       p.finishTimeMs = null;
@@ -530,8 +523,14 @@ class RoomManager {
     room.countdownEndsAt = 0;
     room.warningRed = false;
     room.warningSent = false;
+    room.activeMapPower = null;
+    room.nextMapPowerAt = 0;
+    room.mysteryBoxes = [];
+    room.smokeClouds = [];
+    room.sabotageZones = [];
     for (const p of room.players.values()) {
       p.input = { dx: 0, dy: 0 };
+      p.lastInputSeq = 0;
       p.vx = 0;
       p.vy = 0;
       p.terrainEffect = null;
@@ -539,6 +538,12 @@ class RoomManager {
       p.progres = 0;
       p.stunnedUntil = 0;
       p.slapCooldownUntil = 0;
+      p.sabotageCooldownUntil = 0;
+      p.item = null;
+      p.shieldUntil = 0;
+      p.boostUntil = 0;
+      p.inCover = false;
+      p.coverMoveDistance = 0;
       p.finishedAt = null;
       p.finishOrder = null;
       p.finishTimeMs = null;
@@ -561,6 +566,13 @@ class RoomManager {
       return;
     }
 
+    if (payload.seq !== undefined) {
+      const seq = Number(payload.seq);
+      if (Number.isFinite(seq) && seq >= (player.lastInputSeq || 0)) {
+        player.lastInputSeq = seq;
+      }
+    }
+
     let dx = Number(payload.dx) || 0;
     let dy = Number(payload.dy) || 0;
     const mag = Math.hypot(dx, dy);
@@ -572,11 +584,18 @@ class RoomManager {
     const isMovingInput = mag > 0.05;
     if (!isMovingInput) {
       player.input = { dx: 0, dy: 0 };
-      const speed = Math.hypot(player.vx || 0, player.vy || 0);
-      if (speed <= 18) {
+      if (player.terrainEffect !== 'slippery') {
+        player.vx = 0;
+        player.vy = 0;
         player.walking = false;
+      } else {
+        const speed = Math.hypot(player.vx || 0, player.vy || 0);
+        if (speed <= 18) {
+          player.walking = false;
+        }
       }
-      if (room.light === 'RED' && speed <= GAME_CONFIG.SLIPPERY_RED_CATCH_SPEED) {
+      const curSpeed = Math.hypot(player.vx || 0, player.vy || 0);
+      if (room.light === 'RED' && curSpeed <= GAME_CONFIG.SLIPPERY_RED_CATCH_SPEED) {
         player.wasStoppedOnRed = true;
       }
       return;
@@ -585,7 +604,10 @@ class RoomManager {
     player.input = { dx, dy };
 
     if (room.light === 'RED') {
-      this._checkRedViolation(room, player, now);
+      player.inCover = this._isInCover(room, player.x, player.y);
+      if (!player.inCover || player.coverMoveDistance >= GAME_CONFIG.COVER_MAX_MOVE_PX) {
+        this._checkRedViolation(room, player, now);
+      }
     }
   }
 
@@ -683,6 +705,101 @@ class RoomManager {
     };
   }
 
+  handleUseItem(socket) {
+    const room = this._getSocketRoom(socket);
+    if (!room || room.state !== 'PLAYING') return { ok: false, error: 'Només es pot fer en partida.' };
+    const player = room.players.get(socket.id);
+    if (!player) return { ok: false };
+    return this._performUseItem(room, player, Date.now());
+  }
+
+  _performUseItem(room, player, now) {
+    if (player.finishedAt !== null) return { ok: false, error: 'Ja has creuat la meta.' };
+    if (!player.item) return { ok: false, error: 'No tens cap ítem.' };
+
+    const item = player.item;
+    player.item = null;
+
+    if (item === 'shield') {
+      player.shieldUntil = now + GAME_CONFIG.ITEM_SHIELD_MS;
+    } else if (item === 'smoke') {
+      room.smokeClouds.push({
+        id: `smoke_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        x: player.x,
+        y: player.y,
+        r: GAME_CONFIG.ITEM_SMOKE_RADIUS,
+        ownerId: player.id,
+        expiresAt: now + GAME_CONFIG.ITEM_SMOKE_MS
+      });
+    } else if (item === 'boost') {
+      player.boostUntil = now + GAME_CONFIG.ITEM_BOOST_MS;
+    }
+
+    this.io.to(room.code).emit('game:item_used', {
+      playerId: player.id,
+      nom: player.nom,
+      item,
+      x: Math.round(player.x),
+      y: Math.round(player.y),
+      at: now
+    });
+
+    return { ok: true, item };
+  }
+
+  handleSabotage(socket) {
+    const room = this._getSocketRoom(socket);
+    if (!room || room.state !== 'PLAYING') return { ok: false, error: 'Només es pot fer en partida.' };
+    const attacker = room.players.get(socket.id);
+    if (!attacker || attacker.finishedAt === null) {
+      return { ok: false, error: 'Només els espectadors a la meta poden sabotejar.' };
+    }
+
+    const now = Date.now();
+    if (now < attacker.sabotageCooldownUntil) {
+      return {
+        ok: false,
+        cooldownRemainingMs: attacker.sabotageCooldownUntil - now
+      };
+    }
+
+    const activeRunners = Array.from(room.players.values())
+      .filter((p) => p.finishedAt === null)
+      .sort((a, b) => a.y - b.y || b.progres - a.progres);
+
+    const leader = activeRunners[0];
+    if (!leader) {
+      return { ok: false, error: 'No queden corredors actius per sabotejar.' };
+    }
+
+    attacker.sabotageCooldownUntil = now + GAME_CONFIG.SABOTAGE_COOLDOWN_MS;
+    const w = 116;
+    const h = 72;
+    const zone = {
+      id: `sab_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      type: 'slippery',
+      sabotage: true,
+      ownerNom: attacker.nom,
+      x: Math.round(clamp(leader.x - w / 2, 46, GAME_CONFIG.ARENA_WIDTH - 46 - w)),
+      y: Math.round(clamp(leader.y - h - 6, GAME_CONFIG.FINISH_LINE_Y + 26, GAME_CONFIG.START_LINE_Y - h - 18)),
+      w,
+      h,
+      expiresAt: now + GAME_CONFIG.SABOTAGE_ZONE_MS
+    };
+    room.sabotageZones.push(zone);
+
+    this.io.to(room.code).emit('game:sabotage', {
+      attackerId: attacker.id,
+      attackerNom: attacker.nom,
+      targetId: leader.id,
+      targetNom: leader.nom,
+      zone,
+      at: now
+    });
+
+    return { ok: true, targetId: leader.id, zone, cooldownMs: GAME_CONFIG.SABOTAGE_COOLDOWN_MS };
+  }
+
   leaveRoom(socket) {
     const code = socket.data?.roomCode;
     if (!code) return { ok: false };
@@ -734,6 +851,7 @@ class RoomManager {
         room.matchEndsAt = now + diffCfg.matchDurationMs;
         room.lightChangedAt = now;
         room.nextSwitchAt = now + this._randomGreenDuration(room, true);
+        room.nextMapPowerAt = now + 7000 + Math.floor(Math.random() * 4000);
         this.io.to(room.code).emit('game:light_changed', {
           light: 'GREEN',
           at: now
@@ -762,7 +880,9 @@ class RoomManager {
         room.lightChangedAt = now;
         room.nextSwitchAt = now + this._randomRedDuration(room);
         for (const p of room.players.values()) {
-          p.terrainEffect = this._getTerrainEffectAt(room.layout, p.x, p.y);
+          p.terrainEffect = this._getTerrainEffectAt(room.layout, p.x, p.y, room.sabotageZones);
+          p.inCover = this._isInCover(room, p.x, p.y);
+          p.coverMoveDistance = 0;
           if (p.terrainEffect !== 'slippery') {
             p.vx = 0;
             p.vy = 0;
@@ -823,12 +943,18 @@ class RoomManager {
     const dt = GAME_CONFIG.TICK_MS / 1000;
     const players = Array.from(room.players.values());
 
+    // Cleanup expired temporary smoke clouds and sabotage zones
+    room.smokeClouds = room.smokeClouds.filter((s) => s.expiresAt > now);
+    room.sabotageZones = room.sabotageZones.filter((z) => z.expiresAt > now);
+
+    this._updateMapPower(room, now, dt, players);
     this._updateBots(room, now, diffCfg);
 
     if (room.light === 'RED') {
       room.warningRed = false;
       for (const p of players) {
-        p.terrainEffect = this._getTerrainEffectAt(room.layout, p.x, p.y);
+        p.terrainEffect = this._getTerrainEffectAt(room.layout, p.x, p.y, room.sabotageZones);
+        p.inCover = this._isInCover(room, p.x, p.y);
         if (p.finishedAt !== null || now < p.stunnedUntil || now < p.caughtUntil) {
           p.vx = 0;
           p.vy = 0;
@@ -836,8 +962,22 @@ class RoomManager {
           continue;
         }
         if (Math.hypot(p.input.dx, p.input.dy) > 0.05) {
-          p.walking = false;
-          this._checkRedViolation(room, p, now);
+          if (p.inCover && p.coverMoveDistance < GAME_CONFIG.COVER_MAX_MOVE_PX) {
+            const prevX = p.x;
+            const prevY = p.y;
+            stepRunnerPhysics(p, p.input.dx, p.input.dy, dt, room.layout, diffCfg, true, {
+              extraZones: room.sabotageZones,
+              speedScale: 0.52
+            });
+            p.coverMoveDistance += Math.hypot(p.x - prevX, p.y - prevY);
+            p.inCover = this._isInCover(room, p.x, p.y);
+            if (!p.inCover || p.coverMoveDistance >= GAME_CONFIG.COVER_MAX_MOVE_PX) {
+              this._checkRedViolation(room, p, now);
+            }
+          } else {
+            p.walking = false;
+            this._checkRedViolation(room, p, now);
+          }
           continue;
         }
         // Slippery ground causes residual momentum slide even after releasing input!
@@ -845,35 +985,14 @@ class RoomManager {
           p.terrainEffect === 'slippery' &&
           Math.hypot(p.vx, p.vy) > GAME_CONFIG.SLIPPERY_SLIDE_STOP_SPEED
         ) {
-          const damp = Math.exp(-GAME_CONFIG.SLIPPERY_DAMPING * dt);
-          p.vx *= damp;
-          p.vy *= damp;
-          p.x = clamp(
-            p.x + p.vx * dt,
-            GAME_CONFIG.PLAYER_RADIUS + 14,
-            GAME_CONFIG.ARENA_WIDTH - GAME_CONFIG.PLAYER_RADIUS - 14
-          );
-          p.y = clamp(
-            p.y + p.vy * dt,
-            GAME_CONFIG.FINISH_LINE_Y - 24,
-            GAME_CONFIG.ARENA_HEIGHT - GAME_CONFIG.PLAYER_RADIUS - 18
-          );
-          for (const obs of room.layout.obstacles) {
-            const resolved = resolveCircleRect(p.x, p.y, GAME_CONFIG.PLAYER_RADIUS, obs);
-            p.x = resolved.x;
-            p.y = resolved.y;
-          }
-          p.progres = computeProgress(p.y);
+          stepRunnerPhysics(p, 0, 0, dt, room.layout, diffCfg, false, {
+            extraZones: room.sabotageZones
+          });
+          p.inCover = this._isInCover(room, p.x, p.y);
           const slideSpeed = Math.hypot(p.vx, p.vy);
-          p.walking = slideSpeed > 18;
-          if (slideSpeed > GAME_CONFIG.SLIPPERY_RED_CATCH_SPEED) {
+          if (slideSpeed > GAME_CONFIG.SLIPPERY_RED_CATCH_SPEED && !p.inCover) {
             this._checkRedViolation(room, p, now, { sliding: true });
-          } else {
-            if (slideSpeed <= GAME_CONFIG.SLIPPERY_SLIDE_STOP_SPEED) {
-              p.vx = 0;
-              p.vy = 0;
-              p.walking = false;
-            }
+          } else if (slideSpeed <= GAME_CONFIG.SLIPPERY_SLIDE_STOP_SPEED) {
             p.wasStoppedOnRed = true;
           }
         } else {
@@ -883,63 +1002,23 @@ class RoomManager {
         }
       }
     } else {
-      // GREEN: advance active non-stunned, non-finished players with terrain effects & resolve collisions
+      // GREEN: advance active non-stunned, non-finished players with terrain effects, powers & collisions
       for (const p of players) {
         if (p.finishedAt !== null || now < p.stunnedUntil) {
           p.vx = 0;
           p.vy = 0;
           p.walking = false;
+          p.inCover = false;
           continue;
         }
-        p.terrainEffect = this._getTerrainEffectAt(room.layout, p.x, p.y);
-        const mag = Math.hypot(p.input.dx, p.input.dy);
-        const speedMult =
-          p.terrainEffect === 'sticky'
-            ? GAME_CONFIG.STICKY_SPEED_MULT
-            : p.terrainEffect === 'slippery'
-              ? GAME_CONFIG.SLIPPERY_SPEED_MULT
-              : 1;
-        const targetSpeed = diffCfg.playerSpeed * speedMult;
-
-        if (p.terrainEffect === 'slippery') {
-          if (mag > 0.05) {
-            const alpha = 1 - Math.exp(-GAME_CONFIG.SLIPPERY_ACCEL * dt);
-            p.vx += (p.input.dx * targetSpeed - p.vx) * alpha;
-            p.vy += (p.input.dy * targetSpeed - p.vy) * alpha;
-          } else {
-            const damp = Math.exp(-GAME_CONFIG.SLIPPERY_DAMPING * dt);
-            p.vx *= damp;
-            p.vy *= damp;
-            if (Math.hypot(p.vx, p.vy) < GAME_CONFIG.SLIPPERY_SLIDE_STOP_SPEED) {
-              p.vx = 0;
-              p.vy = 0;
-            }
-          }
-        } else if (mag > 0.05) {
-          p.vx = p.input.dx * targetSpeed;
-          p.vy = p.input.dy * targetSpeed;
-        } else {
-          p.vx = 0;
-          p.vy = 0;
-        }
-
-        const velMag = Math.hypot(p.vx, p.vy);
-        if (velMag > 1) {
-          p.walking = mag > 0.05 || velMag > 18;
-          const nx = p.x + p.vx * dt;
-          const ny = p.y + p.vy * dt;
-          p.x = clamp(nx, GAME_CONFIG.PLAYER_RADIUS + 14, GAME_CONFIG.ARENA_WIDTH - GAME_CONFIG.PLAYER_RADIUS - 14);
-          p.y = clamp(ny, GAME_CONFIG.FINISH_LINE_Y - 24, GAME_CONFIG.ARENA_HEIGHT - GAME_CONFIG.PLAYER_RADIUS - 18);
-
-          for (const obs of room.layout.obstacles) {
-            const resolved = resolveCircleRect(p.x, p.y, GAME_CONFIG.PLAYER_RADIUS, obs);
-            p.x = resolved.x;
-            p.y = resolved.y;
-          }
-        } else {
-          p.walking = false;
-        }
+        stepRunnerPhysics(p, p.input.dx, p.input.dy, dt, room.layout, diffCfg, true, {
+          extraZones: room.sabotageZones,
+          boostActive: now < p.boostUntil,
+          mapPower: room.activeMapPower
+        });
+        p.inCover = this._isInCover(room, p.x, p.y);
       }
+      this._updateMysteryBoxes(room, now, players);
 
       // Gentle player-to-player pushing ("Camina o Aparta") among active runners
       const minSep = GAME_CONFIG.PLAYER_RADIUS * 2;
@@ -1012,6 +1091,19 @@ class RoomManager {
       if (p.finishedAt !== null || now < p.caughtUntil || now < p.stunnedUntil) {
         p.input = { dx: 0, dy: 0 };
         continue;
+      }
+
+      // Bots with mystery items use them tactically
+      if (p.item) {
+        if (
+          (p.item === 'shield' || p.item === 'smoke') &&
+          (room.warningRed || room.light === 'RED') &&
+          p.y < GAME_CONFIG.START_LINE_Y
+        ) {
+          this._performUseItem(room, p, now);
+        } else if (p.item === 'boost' && room.light === 'GREEN' && !room.warningRed && p.y < GAME_CONFIG.START_LINE_Y) {
+          this._performUseItem(room, p, now);
+        }
       }
 
       if (room.light === 'RED') {
@@ -1100,11 +1192,183 @@ class RoomManager {
       }
 
       const mag = Math.hypot(dx, dy) || 1;
+      const invertSign =
+        room.activeMapPower && room.activeMapPower.invertControls && room.light === 'GREEN' ? -1 : 1;
       p.input = {
-        dx: (dx / mag) * p.botAI.speedFactor,
-        dy: (dy / mag) * p.botAI.speedFactor
+        dx: (dx / mag) * p.botAI.speedFactor * invertSign,
+        dy: (dy / mag) * p.botAI.speedFactor * invertSign
       };
     }
+  }
+
+  _updateMapPower(room, now, dt, players) {
+    if (room.activeMapPower) {
+      const power = room.activeMapPower;
+      if (now >= power.endsAt) {
+        room.activeMapPower = null;
+        room.nextMapPowerAt = now + 11000 + Math.floor(Math.random() * 5500);
+        return;
+      }
+
+      if (power.type === 'wind') {
+        power.windX = power.dir * 66;
+        power.windY = 24;
+      } else if (power.type === 'tremor') {
+        power.windX = Math.sin(now * 0.012) * 52;
+        power.windY = 0;
+      }
+
+      if (
+        room.light === 'GREEN' &&
+        Array.isArray(power.projectiles) &&
+        power.projectiles.length > 0
+      ) {
+        for (const pr of power.projectiles) {
+          pr.x += pr.vx * dt;
+          pr.y += pr.vy * dt;
+          if (pr.x < pr.r + 22) {
+            pr.x = pr.r + 22;
+            pr.vx = Math.abs(pr.vx);
+          } else if (pr.x > GAME_CONFIG.ARENA_WIDTH - pr.r - 22) {
+            pr.x = GAME_CONFIG.ARENA_WIDTH - pr.r - 22;
+            pr.vx = -Math.abs(pr.vx);
+          }
+          if (power.type === 'projectiles' && pr.y > GAME_CONFIG.START_LINE_Y - 20) {
+            pr.y = 220;
+            pr.x = 80 + Math.random() * (GAME_CONFIG.ARENA_WIDTH - 160);
+          }
+
+          for (const p of players) {
+            if (p.finishedAt !== null || now < p.stunnedUntil || now < p.shieldUntil) continue;
+            const lastHit = pr.hitMap.get(p.id) || 0;
+            if (now - lastHit < 450) continue;
+            const dist = Math.hypot(p.x - pr.x, p.y - pr.y);
+            if (dist < GAME_CONFIG.PLAYER_RADIUS + pr.r) {
+              pr.hitMap.set(p.id, now);
+              const pushX = p.x >= pr.x ? 18 : -18;
+              p.x = clamp(
+                p.x + pushX,
+                GAME_CONFIG.PLAYER_RADIUS + 14,
+                GAME_CONFIG.ARENA_WIDTH - GAME_CONFIG.PLAYER_RADIUS - 14
+              );
+              p.y = clamp(
+                p.y + 18,
+                GAME_CONFIG.FINISH_LINE_Y + 6,
+                GAME_CONFIG.ARENA_HEIGHT - GAME_CONFIG.PLAYER_RADIUS - 18
+              );
+              for (const obs of room.layout.obstacles) {
+                const resolved = resolveCircleRect(p.x, p.y, GAME_CONFIG.PLAYER_RADIUS, obs);
+                p.x = resolved.x;
+                p.y = resolved.y;
+              }
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    if (room.nextMapPowerAt > 0 && now >= room.nextMapPowerAt) {
+      const def = getMapPower(room.mapId);
+      const power = {
+        mapId: room.mapId,
+        type: def.type,
+        kind: def.kind || null,
+        nom: def.nom,
+        descripcio: def.descripcio,
+        durationMs: def.durationMs,
+        startsAt: now,
+        endsAt: now + def.durationMs,
+        speedMult: def.speedMult || 1,
+        invertControls: Boolean(def.invertControls),
+        dir: Math.random() < 0.5 ? -1 : 1,
+        windX: 0,
+        windY: 0,
+        projectiles: []
+      };
+
+      if (def.type === 'projectiles') {
+        for (let i = 0; i < 4; i++) {
+          power.projectiles.push({
+            x: 140 + i * 210 + (Math.random() * 50 - 25),
+            y: 230 + (i % 2) * 90,
+            vx: (i % 2 === 0 ? 1 : -1) * (85 + Math.random() * 45),
+            vy: 155 + Math.random() * 55,
+            r: 17,
+            kind: def.kind,
+            hitMap: new Map()
+          });
+        }
+      } else if (def.type === 'drones') {
+        [470, 740, 1020].forEach((y, idx) => {
+          power.projectiles.push({
+            x: idx % 2 === 0 ? 110 : GAME_CONFIG.ARENA_WIDTH - 110,
+            y,
+            vx: (idx % 2 === 0 ? 1 : -1) * 195,
+            vy: 0,
+            r: 18,
+            kind: def.kind,
+            hitMap: new Map()
+          });
+        });
+      }
+
+      room.activeMapPower = power;
+      this.io.to(room.code).emit('game:map_power', {
+        mapId: room.mapId,
+        type: power.type,
+        nom: power.nom,
+        descripcio: power.descripcio,
+        durationMs: power.durationMs,
+        at: now
+      });
+    }
+  }
+
+  _updateMysteryBoxes(room, now, players) {
+    if (!Array.isArray(room.mysteryBoxes)) return;
+    const itemIds = Object.keys(MYSTERY_ITEMS);
+    const pickupRadius = GAME_CONFIG.PLAYER_RADIUS + GAME_CONFIG.MYSTERY_BOX_RADIUS;
+
+    for (const box of room.mysteryBoxes) {
+      if (!box.active) {
+        if (box.respawnAt > 0 && now >= box.respawnAt) {
+          box.active = true;
+          box.respawnAt = 0;
+        }
+        continue;
+      }
+
+      for (const p of players) {
+        if (p.finishedAt !== null || p.item !== null || now < p.stunnedUntil) continue;
+        if (Math.hypot(p.x - box.x, p.y - box.y) <= pickupRadius) {
+          const picked = itemIds[Math.floor(Math.random() * itemIds.length)];
+          p.item = picked;
+          box.active = false;
+          box.respawnAt = now + GAME_CONFIG.MYSTERY_BOX_RESPAWN_MS;
+          this.io.to(room.code).emit('game:item_picked', {
+            playerId: p.id,
+            nom: p.nom,
+            item: picked,
+            boxId: box.id,
+            at: now
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  _isInCover(room, x, y) {
+    if (isBehindLargeCover(room.layout, x, y)) return true;
+    if (Array.isArray(room.smokeClouds)) {
+      for (const s of room.smokeClouds) {
+        if (Math.hypot(x - s.x, y - s.y) <= s.r) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   _computeBotObstacleAvoidance(room, bot) {
@@ -1133,22 +1397,20 @@ class RoomManager {
     return Math.abs(bot.x - leftExit) <= Math.abs(rightExit - bot.x) ? -1 : 1;
   }
 
-  _getTerrainEffectAt(layout, x, y) {
-    if (!layout || !Array.isArray(layout.zones)) return null;
-    for (const z of layout.zones) {
-      if (x >= z.x && x <= z.x + z.w && y >= z.y && y <= z.y + z.h) {
-        return z.type;
-      }
-    }
-    return null;
+  _getTerrainEffectAt(layout, x, y, extraZones = null) {
+    return getTerrainEffectAt(layout, x, y, extraZones);
   }
 
   _checkRedViolation(room, player, now, opts = {}) {
-    // Jugadors que ja han creuat la meta o estan noquejats/en zona segura no reben falta
+    // Jugadors que ja han creuat la meta o estan noquejats/en zona segura/amb escut no reben falta
     if (player.finishedAt !== null) return false;
     if (now < player.stunnedUntil) return false;
     if (player.y >= GAME_CONFIG.START_LINE_Y) return false;
     if (now < player.caughtUntil) return false;
+    if (now < player.shieldUntil) {
+      player.wasStoppedOnRed = false;
+      return false;
+    }
     const elapsedRed = now - room.lightChangedAt;
     const diffCfg = getDifficultyConfig(room.dificultat);
 
@@ -1165,6 +1427,8 @@ class RoomManager {
       player.vx = 0;
       player.vy = 0;
       player.terrainEffect = null;
+      player.inCover = false;
+      player.coverMoveDistance = 0;
       player.walking = false;
       player.wasStoppedOnRed = true;
       player.lastCaughtAt = now;
@@ -1342,6 +1606,46 @@ class RoomManager {
       remainingMs,
       matchDurationMs: diffCfg.matchDurationMs,
       serverTime: now,
+      mapPower: room.activeMapPower
+        ? {
+            type: room.activeMapPower.type,
+            nom: room.activeMapPower.nom,
+            descripcio: room.activeMapPower.descripcio,
+            remainingMs: Math.max(0, room.activeMapPower.endsAt - now),
+            durationMs: room.activeMapPower.durationMs,
+            windX: room.activeMapPower.windX || 0,
+            windY: room.activeMapPower.windY || 0,
+            speedMult: room.activeMapPower.speedMult || 1,
+            invertControls: Boolean(room.activeMapPower.invertControls),
+            projectiles: (room.activeMapPower.projectiles || []).map((pr) => ({
+              x: Math.round(pr.x),
+              y: Math.round(pr.y),
+              r: pr.r,
+              kind: pr.kind
+            }))
+          }
+        : null,
+      mysteryBoxes: (room.mysteryBoxes || []).map((b) => ({
+        id: b.id,
+        x: b.x,
+        y: b.y,
+        active: Boolean(b.active)
+      })),
+      smokeClouds: (room.smokeClouds || []).map((s) => ({
+        id: s.id,
+        x: Math.round(s.x),
+        y: Math.round(s.y),
+        r: s.r
+      })),
+      sabotageZones: (room.sabotageZones || []).map((z) => ({
+        id: z.id,
+        type: z.type,
+        x: z.x,
+        y: z.y,
+        w: z.w,
+        h: z.h,
+        sabotage: true
+      })),
       players: Array.from(room.players.values()).map((p) => ({
         id: p.id,
         nom: p.nom,
@@ -1350,16 +1654,24 @@ class RoomManager {
         isBot: Boolean(p.isBot),
         x: Math.round(p.x * 10) / 10,
         y: Math.round(p.y * 10) / 10,
+        vx: Math.round((p.vx || 0) * 10) / 10,
+        vy: Math.round((p.vy || 0) * 10) / 10,
+        lastInputSeq: p.lastInputSeq || 0,
         faltes: p.faltes,
         progres: p.progres,
         walking: p.walking,
         terrainEffect: p.terrainEffect || null,
+        item: p.item || null,
+        shieldRemainingMs: Math.max(0, (p.shieldUntil || 0) - now),
+        boostRemainingMs: Math.max(0, (p.boostUntil || 0) - now),
+        inCover: Boolean(p.inCover),
         lastCaughtAt: p.lastCaughtAt,
         finishedAt: p.finishedAt,
         finishOrder: p.finishOrder,
         finishTimeMs: p.finishTimeMs,
         stunnedRemainingMs: Math.max(0, p.stunnedUntil - now),
-        slapCooldownRemainingMs: Math.max(0, p.slapCooldownUntil - now)
+        slapCooldownRemainingMs: Math.max(0, p.slapCooldownUntil - now),
+        sabotageCooldownRemainingMs: Math.max(0, (p.sabotageCooldownUntil || 0) - now)
       }))
     };
   }

@@ -1,5 +1,5 @@
 (function (root) {
-  const { GAME_CONFIG, getMapById } = root.CaminaMaps;
+  const { GAME_CONFIG, getMapById, isLargeCoverObstacle } = root.CaminaMaps;
   const { drawCharacter, drawGuardian, drawObstacle, roundRectPath } = root.GameSprites;
 
   class ArenaRenderer {
@@ -10,6 +10,9 @@
       this.turnRatio = 0;
       this.laserFlashes = [];
       this.slapBursts = [];
+      this.remotePosCache = new Map();
+      this.walkAnim = new Map();
+      this.lastRenderTime = 0;
       this.groundCache = null;
       this.groundCacheMapId = null;
       this.particles = Array.from({ length: 30 }, () => ({
@@ -47,6 +50,9 @@
       this.turnRatio = 0;
       this.laserFlashes = [];
       this.slapBursts = [];
+      this.remotePosCache.clear();
+      this.walkAnim.clear();
+      this.lastRenderTime = 0;
     }
 
     triggerCaughtLaser(player) {
@@ -271,17 +277,50 @@
         state.light === 'RED' ? 1 : isWarning ? 0.22 + Math.sin(now * 0.03) * 0.07 : 0;
       this.turnRatio += (targetTurn - this.turnRatio) * 0.24;
 
+      const renderDt =
+        this.lastRenderTime > 0
+          ? Math.min(0.05, Math.max(0.001, (now - this.lastRenderTime) / 1000))
+          : 0.016;
+      this.lastRenderTime = now;
+      const remoteAlpha = 1 - Math.exp(-22 * renderDt);
+      const walkAlpha = 1 - Math.exp(-14 * renderDt);
+
+      const renderPlayers = state.players.map((p) => {
+        // L'amplitud de la marxa s'apaga gradualment en deixar de moure's (evita el "cop" sobtat).
+        let anim = this.walkAnim.get(p.id);
+        if (!anim) {
+          anim = { amp: p.walking ? 1 : 0 };
+          this.walkAnim.set(p.id, anim);
+        }
+        anim.amp += ((p.walking ? 1 : 0) - anim.amp) * walkAlpha;
+        if (p.id === myPlayerId) return { ...p, walkAmp: anim.amp };
+        let cached = this.remotePosCache.get(p.id);
+        if (!cached || Math.hypot(p.x - cached.x, p.y - cached.y) > 95) {
+          cached = { x: p.x, y: p.y };
+        } else {
+          cached.x += (p.x - cached.x) * remoteAlpha;
+          cached.y += (p.y - cached.y) * remoteAlpha;
+        }
+        this.remotePosCache.set(p.id, cached);
+        return { ...p, x: cached.x, y: cached.y, walkAmp: anim.amp };
+      });
+
       // Follow local player (or spectated target) smoothly, clamped so start & finish zones are never cut off
       const targetId = followPlayerId || myPlayerId;
       const focusPlayer =
-        state.players.find((p) => p.id === targetId) ||
-        state.players.find((p) => p.id === myPlayerId) ||
-        state.players[0];
+        renderPlayers.find((p) => p.id === targetId) ||
+        renderPlayers.find((p) => p.id === myPlayerId) ||
+        renderPlayers[0];
       if (focusPlayer) {
         const maxCamY = Math.max(0, GAME_CONFIG.ARENA_HEIGHT - viewHeightWorld);
         const desiredCamY = focusPlayer.y - viewHeightWorld * 0.62;
         const clampedCamY = Math.max(0, Math.min(maxCamY, desiredCamY));
-        this.camY += (clampedCamY - this.camY) * 0.18;
+        const camDiff = clampedCamY - this.camY;
+        if (Math.abs(camDiff) < 0.8) {
+          this.camY = clampedCamY;
+        } else {
+          this.camY += camDiff * (1 - Math.exp(-34 * renderDt));
+        }
       }
 
       ctx.save();
@@ -350,7 +389,9 @@
       // Depth-sorted visible obstacles + players (viewport culled for 60fps!)
       const viewTop = this.camY - 90;
       const viewBot = this.camY + viewHeightWorld + 90;
-      this._drawTerrainZones(ctx, layout, viewTop, viewBot, now);
+      this._drawTerrainZones(ctx, layout, viewTop, viewBot, now, state.sabotageZones);
+      this._drawCoverShadows(ctx, layout, state, viewTop, viewBot);
+      this._drawMysteryBoxes(ctx, state.mysteryBoxes, viewTop, viewBot, now);
       const drawables = [];
 
       for (const obs of layout.obstacles) {
@@ -361,7 +402,7 @@
         });
       }
 
-      for (const p of state.players) {
+      for (const p of renderPlayers) {
         const isCaught = p.lastCaughtAt && Date.now() - p.lastCaughtAt < 900;
         const isStunned = Number(p.stunnedRemainingMs) > 0;
         const isFinished = p.finishedAt !== null && p.finishedAt !== undefined;
@@ -371,10 +412,14 @@
             drawCharacter(ctx, p.x, p.y, p, {
               isMe: p.id === myPlayerId,
               time: now,
+              walkAmp: p.walkAmp,
               isCaught,
               isStunned,
               isFinished,
-              terrainEffect: p.terrainEffect || null
+              terrainEffect: p.terrainEffect || null,
+              hasShield: Number(p.shieldRemainingMs) > 0,
+              hasBoost: Number(p.boostRemainingMs) > 0,
+              inCover: Boolean(p.inCover)
             })
         });
       }
@@ -384,6 +429,8 @@
         item.draw();
       }
 
+      this._drawSmokeClouds(ctx, state.smokeClouds, viewTop, viewBot, now);
+      this._drawMapPowerEffects(ctx, state.mapPower, viewWidthWorld, viewHeightWorld, offsetX, now);
       this._drawScanningAndLasers(ctx, layout, state.light, now);
       this._drawParticles(ctx, mapDef, viewTop, viewBot, now);
 
@@ -397,7 +444,7 @@
 
       this._drawMinimap(
         ctx,
-        state.players,
+        renderPlayers,
         myPlayerId,
         followPlayerId,
         viewWidthWorld,
@@ -455,9 +502,12 @@
       }
     }
 
-    _drawTerrainZones(ctx, layout, viewTop, viewBot, now) {
-      if (!layout || !Array.isArray(layout.zones)) return;
-      for (const z of layout.zones) {
+    _drawTerrainZones(ctx, layout, viewTop, viewBot, now, extraZones = null) {
+      const zones = [];
+      if (layout && Array.isArray(layout.zones)) zones.push(...layout.zones);
+      if (Array.isArray(extraZones)) zones.push(...extraZones);
+      if (zones.length === 0) return;
+      for (const z of zones) {
         if (z.y + z.h < viewTop || z.y > viewBot) continue;
         ctx.save();
         if (z.type === 'slippery') {
@@ -487,7 +537,7 @@
           ctx.font = 'bold 11px system-ui, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText('❄️ LLISCA', z.x + z.w / 2, z.y + z.h / 2);
+          ctx.fillText(z.sabotage ? '💣 SABOTATGE' : '❄️ LLISCA', z.x + z.w / 2, z.y + z.h / 2);
         } else {
           // Sticky tar / resin goo puddle
           ctx.fillStyle = 'rgba(120, 53, 15, 0.62)';
@@ -517,6 +567,153 @@
         }
         ctx.restore();
       }
+    }
+
+    _drawCoverShadows(ctx, layout, state, viewTop, viewBot) {
+      if (!layout || !Array.isArray(layout.obstacles) || !layout.guardian) return;
+      if (state.light !== 'RED' && !state.warningRed) return;
+      const gx = layout.guardian.x;
+      const gy = layout.guardian.y;
+
+      ctx.save();
+      ctx.fillStyle = state.light === 'RED' ? 'rgba(15, 23, 42, 0.36)' : 'rgba(15, 23, 42, 0.2)';
+      for (const obs of layout.obstacles) {
+        if (!isLargeCoverObstacle(obs)) continue;
+        const obsBottom = obs.y + obs.h;
+        const shadowBotY = obsBottom + GAME_CONFIG.COVER_MAX_DIST_Y;
+        if (shadowBotY < viewTop || obsBottom > viewBot) continue;
+
+        const dyObs = obsBottom - gy;
+        if (dyObs <= 10) continue;
+        const ratio = (shadowBotY - gy) / dyObs;
+        const leftX = gx + (obs.x + 8 - gx) * ratio;
+        const rightX = gx + (obs.x + obs.w - 8 - gx) * ratio;
+
+        ctx.beginPath();
+        ctx.moveTo(obs.x + 8, obsBottom);
+        ctx.lineTo(obs.x + obs.w - 8, obsBottom);
+        ctx.lineTo(rightX, shadowBotY);
+        ctx.lineTo(leftX, shadowBotY);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    _drawMysteryBoxes(ctx, boxes, viewTop, viewBot, now) {
+      if (!Array.isArray(boxes)) return;
+      for (const b of boxes) {
+        if (!b.active || b.y + 30 < viewTop || b.y - 30 > viewBot) continue;
+        const bob = Math.sin(now * 0.005 + b.x) * 3;
+        ctx.save();
+        ctx.translate(b.x, b.y + bob);
+
+        ctx.fillStyle = 'rgba(250, 204, 21, 0.25)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 24, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#d97706';
+        roundRectPath(ctx, -16, -16, 32, 32, 7);
+        ctx.fill();
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+
+        ctx.fillStyle = '#fffbeb';
+        ctx.font = '900 18px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('?', 0, 1);
+        ctx.restore();
+      }
+    }
+
+    _drawSmokeClouds(ctx, clouds, viewTop, viewBot, now) {
+      if (!Array.isArray(clouds)) return;
+      for (const s of clouds) {
+        if (s.y + s.r < viewTop || s.y - s.r > viewBot) continue;
+        ctx.save();
+        const pulse = 1 + Math.sin(now * 0.004 + s.x) * 0.04;
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.56)';
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.42)';
+        for (let i = 0; i < 5; i++) {
+          const ang = now * 0.001 + (i * Math.PI * 2) / 5;
+          ctx.beginPath();
+          ctx.arc(s.x + Math.cos(ang) * (s.r * 0.45), s.y + Math.sin(ang) * (s.r * 0.45), s.r * 0.42, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
+    _drawMapPowerEffects(ctx, power, viewWidthWorld, viewHeightWorld, offsetX, now) {
+      if (!power) return;
+      ctx.save();
+
+      if (power.type === 'wind' || power.type === 'tremor') {
+        const dir = power.windX >= 0 ? 1 : -1;
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.42)';
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 12; i++) {
+          const sx = ((now * 0.35 * dir + i * 110) % GAME_CONFIG.ARENA_WIDTH + GAME_CONFIG.ARENA_WIDTH) % GAME_CONFIG.ARENA_WIDTH;
+          const sy = 240 + ((i * 95) % 1100);
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx + 48 * dir, sy + (power.windY ? 12 : 0));
+          ctx.stroke();
+        }
+      } else if (power.invertControls) {
+        ctx.strokeStyle = 'rgba(168, 85, 247, 0.55)';
+        ctx.lineWidth = 10;
+        ctx.strokeRect(-offsetX + 5, this.camY + 5, viewWidthWorld - 10, viewHeightWorld - 10);
+      }
+
+      if (Array.isArray(power.projectiles)) {
+        for (const pr of power.projectiles) {
+          ctx.save();
+          ctx.translate(pr.x, pr.y);
+          if (pr.kind === 'soccer_ball') {
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(0, 0, pr.r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.fillStyle = '#0f172a';
+            ctx.beginPath();
+            ctx.arc(0, 0, pr.r * 0.36, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (pr.kind === 'snowball') {
+            ctx.fillStyle = '#f0f9ff';
+            ctx.beginPath();
+            ctx.arc(0, 0, pr.r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#7dd3fc';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = '#0f172a';
+            ctx.beginPath();
+            ctx.arc(0, 0, pr.r, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.strokeStyle = '#22d3ee';
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            ctx.fillStyle = '#f43f5e';
+            ctx.beginPath();
+            ctx.arc(0, 0, 5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+
+      ctx.restore();
     }
 
     _drawScanningAndLasers(ctx, layout, light, now) {

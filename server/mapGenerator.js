@@ -208,6 +208,57 @@ function generateTerrainZones(diffCfg, obstacles) {
   return zones;
 }
 
+function generateMysteryBoxes(obstacles) {
+  const boxes = [];
+  const count = 2 + Math.floor(Math.random() * 2); // 2 or 3 boxes
+  const pad = GAME_CONFIG.MYSTERY_BOX_RADIUS + 14;
+  const minY = 360;
+  const maxY = 1180;
+  const bandH = (maxY - minY) / count;
+
+  for (let i = 0; i < count; i++) {
+    const bandTop = minY + i * bandH;
+    let placed = false;
+
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const x = Math.round(90 + Math.random() * (GAME_CONFIG.ARENA_WIDTH - 180));
+      const y = Math.round(bandTop + 20 + Math.random() * Math.max(20, bandH - 40));
+      const blocked = obstacles.some(
+        (obs) =>
+          x >= obs.x - pad &&
+          x <= obs.x + obs.w + pad &&
+          y >= obs.y - pad &&
+          y <= obs.y + obs.h + pad
+      );
+      const tooClose = boxes.some((b) => Math.hypot(b.x - x, b.y - y) < 120);
+      if (!blocked && !tooClose) {
+        boxes.push({ id: `box_${i}`, x, y, active: true, respawnAt: 0 });
+        placed = true;
+        break;
+      }
+    }
+
+    if (!placed) {
+      const y = Math.round(bandTop + bandH / 2);
+      for (const x of [480, 240, 720, 360, 600]) {
+        const blocked = obstacles.some(
+          (obs) =>
+            x >= obs.x - pad &&
+            x <= obs.x + obs.w + pad &&
+            y >= obs.y - pad &&
+            y <= obs.y + obs.h + pad
+        );
+        if (!blocked) {
+          boxes.push({ id: `box_${i}`, x, y, active: true, respawnAt: 0 });
+          break;
+        }
+      }
+    }
+  }
+
+  return boxes;
+}
+
 function generateMapLayout(mapId, difficultyId = 'mitja') {
   const mapDef = getMapById(mapId);
   const diffCfg = getDifficultyConfig(difficultyId);
@@ -216,6 +267,7 @@ function generateMapLayout(mapId, difficultyId = 'mitja') {
     const obstacles = tryBuildLayout(mapDef, diffCfg);
     if (obstacles.length >= diffCfg.minObstacles && isLayoutPathable(obstacles)) {
       const zones = generateTerrainZones(diffCfg, obstacles);
+      const mysteryBoxes = generateMysteryBoxes(obstacles);
       return {
         mapId: mapDef.id,
         dificultat: diffCfg.id,
@@ -229,7 +281,8 @@ function generateMapLayout(mapId, difficultyId = 'mitja') {
           ...mapDef.vigilant
         },
         obstacles,
-        zones
+        zones,
+        mysteryBoxes
       };
     }
   }
@@ -277,7 +330,8 @@ function generateMapLayout(mapId, difficultyId = 'mitja') {
       ...mapDef.vigilant
     },
     obstacles: fallbackObstacles,
-    zones: generateTerrainZones(diffCfg, fallbackObstacles)
+    zones: generateTerrainZones(diffCfg, fallbackObstacles),
+    mysteryBoxes: generateMysteryBoxes(fallbackObstacles)
   };
 }
 
